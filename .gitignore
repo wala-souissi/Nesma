@@ -1,0 +1,16 @@
+# Arduino / build output
+build/
+*.elf
+*.bin
+*.hex
+*.map
+
+# Secrets: never commit Wi-Fi credentials
+secrets.h
+
+# Editors / OS
+.vscode/ipch/
+*.code-workspace
+.DS_Store
+Thumbs.db
+desktop.ini
