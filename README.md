@@ -25,38 +25,8 @@ Wi-Fi, so a network or SD problem can never delay a motor stop.
 ## Repository layout
 | Path | Content |
 |------|---------|
-| `firmware/esp32_weighing/` | ESP32 #2: HX711 weighing, LCD, buttons, SD, RTC, Wi-Fi sync |
-| `firmware/esp32_motion/` | ESP32 #1: IR person following, obstacle stop, E-stop, motors |
 | `app/` | Worker/cooperative and buyer app (not started) |
 | `docs/report/` | Phase 1 technical report (PDF) |
 | `docs/hardware/` | Wiring diagrams |
 | `docs/media/` | 3D simulation video |
 | `docs/handoff.md` | Full project context, pinout, roadmap |
-
-## Status
-Honest snapshot (update before submission):
-
-| Part | Status |
-|------|--------|
-| LCD, HX711, 5 buttons on ESP32 #2 | Wired and detected |
-| Weight accuracy / calibration | **Being fixed** (displayed weight wrong) |
-| One-record-per-load logic, FINISH session | Not implemented |
-| microSD + RTC logging | Not wired |
-| Wi-Fi JSON sync, harvest label | Not implemented |
-| Person following, E-stop, motors (ESP32 #1) | Not implemented |
-| Mobile app | Not started |
-
-## Build
-Each firmware folder is an Arduino sketch (folder name = main `.ino` name).
-Open it in Arduino IDE, board **ESP32 Dev Module**, serial monitor 115200 baud.
-Libraries: `HX711` (bogde), `LiquidCrystal_I2C`.
-
-Pins live only in `firmware/esp32_weighing/pins.h`. Wi-Fi credentials go in
-`secrets.h`, which is git-ignored.
-
-## Phase 2 deliverables (deadline 10 Dec 2026)
-- [ ] Deployed technical prototype
-- [ ] 4-minute presentation (PDF)
-- [ ] 2-minute prototype demo video
-- [ ] This GitHub repository (clean README, runnable instructions)
-- [ ] Pitch preparation (4 min + 2 min Q&A, in English)
