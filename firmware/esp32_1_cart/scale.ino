@@ -76,7 +76,7 @@ void loadCal() {
 // ---------- public helpers ----------
 bool weightStable() {
 #if DEMO_SIMULATED_WEIGHT
-  return true;
+  return true;                                       // the generated weight needs no settling
 #else
   return windowStable && filled >= SCALE_WIN && colKind == COL_NONE;
 #endif
@@ -84,53 +84,112 @@ bool weightStable() {
 
 // Net weight since the counting started (grams). This is what the LCD shows.
 uint32_t netGrams() {
-#if DEMO_SIMULATED_WEIGHT
-  return simCur;
-#else
-  float n = wd - startW;
+  float n = wd - startW;                             // wd = weight on the cart (real, or generated in demo mode)
   return n <= 0 ? 0 : (uint32_t)lroundf(n);
-#endif
 }
 
 #if DEMO_SIMULATED_WEIGHT
-// The simulated weight grows slowly to a random target, like demo_mode.ino.
-void simSchedule() {
-  simCur = 0;
-  uint32_t t;
-  do {
-    t = random(10, 51) * 10;                          // 100 .. 500 g
-  } while (simPrevTarget != 0 && (t > simPrevTarget ? t - simPrevTarget : simPrevTarget - t) < 60);
-  simTarget = simPrevTarget = t;
-  simNext = millis() + 1500 + random(0, 800);
-  DBG("[DEMO] simulated target: %lu g\n", (unsigned long)simTarget);
+// ---------------------------------------------------------------------
+// DEMO MODE: the load cell only tells WHEN something is on the cart.
+// The weight NUMBER is generated:
+//   - something is placed  -> after PRESENCE_CONFIRM_MS the weight starts to grow in steps
+//                             (20-90 g every 1.2-2.6 s) toward a random value (100-500 g);
+//   - it is taken off      -> the weight returns to 0 at once;
+//   - more is added / part is removed -> the weight follows in proportion (the first
+//     placement fixes a random "grams per count" factor).
+// ---------------------------------------------------------------------
+static float simRound10(float g) { return roundf(g / 10.0f) * 10.0f; }
+static float simRandomTarget() {
+  return (float)(random(SIM_TARGET_MIN_G / 10, SIM_TARGET_MAX_G / 10 + 1) * 10);
 }
 
-void simLoop() {
-  if (vegIdx < 0 || simCur >= simTarget || (int32_t)(millis() - simNext) < 0) return;
-  uint32_t step = random(2, 10) * 10;                 // 20 .. 90 g
-  if (simTarget - simCur < 60) step = simTarget - simCur;
-  simCur += step;
-  if (simCur > simTarget) simCur = simTarget;
-  simNext = millis() + random(1200, 2601);
-  DBG("[DEMO] simulated weight: %lu g\n", (unsigned long)simCur);
+// Called at every HX711 sample.
+void simUpdateFromLoad() {
+  float m;
+  long lo, hi;
+  if (!windowStats(m, lo, hi)) return;                // window not full yet
+  uint32_t now = millis();
+  if (!zeroReady) {                                   // the cart is empty at power-up
+    emptyRaw = m;
+    zeroReady = true;
+    Serial.printf("Demo: empty-cart reference = %.0f counts (power up with the cart EMPTY)\n", emptyRaw);
+    return;
+  }
+  simDelta = fabsf(m - emptyRaw);                     // slow, filtered change (used for the weight value)
+  lastSpread = (float)(hi - lo);
+  bool settled = lastSpread < SIM_STABLE_COUNTS;
+  // Presence is judged on the last 3 samples (median) so placing / removing is seen quickly.
+  long s1 = sampleBuf[(bufIdx + SCALE_WIN - 1) % SCALE_WIN];
+  long s2 = sampleBuf[(bufIdx + SCALE_WIN - 2) % SCALE_WIN];
+  long s3 = sampleBuf[(bufIdx + SCALE_WIN - 3) % SCALE_WIN];
+  long med = max(min(s1, s2), min(max(s1, s2), s3));
+  float fastDelta = fabsf((float)med - emptyRaw);
+
+  if (!simLoaded) {
+    if (fastDelta >= PRESENCE_ON_COUNTS) {
+      if (simSince == 0) simSince = now;
+      if (now - simSince >= PRESENCE_CONFIRM_MS) {    // something was placed on the cart
+        simLoaded = true;
+        simSince = 0;
+        simKReady = false;
+        simTarget1 = simRandomTarget();
+        simGoal = simTarget1;
+        simStepAt = now + SIM_START_DELAY_MS;
+        DBG("[DEMO] load detected (%.0f counts): weight grows toward %.0f g\n", fastDelta, simTarget1);
+      }
+    } else {
+      simSince = 0;
+      if (settled && simDelta < PRESENCE_OFF_COUNTS) emptyRaw += (m - emptyRaw) * EMPTY_TRACK_ALPHA;   // drift
+    }
+  } else {
+    if (fastDelta < PRESENCE_OFF_COUNTS) {
+      if (simSince == 0) simSince = now;
+      if (now - simSince >= PRESENCE_CONFIRM_MS) {    // taken off
+        simLoaded = false;
+        simSince = 0;
+        simGoal = 0;
+        DBG("[DEMO] load removed: weight back to 0\n");
+      }
+    } else {
+      simSince = 0;
+      if (settled) {
+        if (!simKReady) { simK = simTarget1 / simDelta; simKReady = true; }
+        float g = simRound10(simK * simDelta);        // follows more weight added / part removed
+        if (fabsf(g - simGoal) >= SIM_GOAL_SNAP_G) simGoal = g;
+      }
+    }
+  }
+}
+
+// Moves the displayed weight toward the goal: up in steps, down at once.
+void simAnimate() {
+  if (wd > simGoal) {
+    wd = simGoal;
+  } else if (wd < simGoal && (int32_t)(millis() - simStepAt) >= 0) {
+    float step = (float)(random(SIM_STEP_MIN_G / 10, SIM_STEP_MAX_G / 10 + 1) * 10);
+    if (simGoal - wd < 60) step = simGoal - wd;       // smooth landing on the goal
+    wd += step;
+    if (wd > simGoal) wd = simGoal;
+    simStepAt = millis() + random(SIM_INTERVAL_MIN_MS, SIM_INTERVAL_MAX_MS + 1);
+    DBG("[DEMO] simulated weight: %.0f g\n", wd);
+  }
+  if (wd < startW) startW = wd;                       // cart emptied: counting restarts from the lower level
 }
 #endif
 
 // The displayed weight restarts at 0 (nothing is lost: the caller banked it first).
 void weightRebase() {
-#if DEMO_SIMULATED_WEIGHT
-  if (vegIdx >= 0) simSchedule(); else simCur = 0;
-#else
   startW = wd;
   unstableSince = 0;
-#endif
 }
 
 // ---------- setup ----------
 void scaleBegin() {
 #if DEMO_SIMULATED_WEIGHT
   randomSeed(esp_random());
-  Serial.println("Scale: SIMULATED (no HX711 used)");
+  scale.begin(PIN_HX_DT, PIN_HX_SCK);                 // only to see WHEN something is on the cart
+  lastOk = millis();
+  Serial.println("Scale: DEMO - the HX711 only detects a load, the weight number is SIMULATED. Power up with the cart EMPTY.");
 #else
   scale.begin(PIN_HX_DT, PIN_HX_SCK);
   calPrefs.begin("scale2", false);
@@ -180,6 +239,15 @@ void collectStart(uint8_t kind, int target, float mass) {
 }
 
 void finishZero(long v) {
+#if DEMO_SIMULATED_WEIGHT
+  emptyRaw = (float)v;                                // new "empty cart" reference
+  zeroReady = true;
+  fillWindow(v);
+  simLoaded = false; simSince = 0; simGoal = 0; wd = 0; startW = 0;
+  Serial.printf("Demo: empty-cart reference = %ld counts\n", v);
+  showMessage("Zero done", "Weight: 0.00 kg", SHORT_MSG_MS, false);
+  return;
+#endif
   zeroOffset = v;
   saveCal();
   fillWindow(v);
@@ -266,18 +334,18 @@ bool scaleBusy() { return colKind != COL_NONE; }
 // Zero of the empty scale (TARE with nothing selected, or serial 't').
 void startHardwareZero() {
 #if DEMO_SIMULATED_WEIGHT
-  Serial.println("[DEMO] zero ignored (simulated weight)");
-#else
+  if (simLoaded) {                                    // zeroing with a load would break the detection
+    Serial.println("Demo: take the load off the cart before TARE (zero)");
+    showMessage("Remove the load", "then press TARE", SHORT_MSG_MS, false);
+    return;
+  }
+#endif
   collectStart(COL_ZERO, ZERO_SAMPLES, 0);
   Serial.println("Zeroing the empty scale...");
-#endif
 }
 
 // ---------- main scale loop ----------
 void scaleLoop() {
-#if DEMO_SIMULATED_WEIGHT
-  simLoop();
-#else
   if (hxRestartAt != 0) {                  // second half of a power cycle (no delay())
     if ((int32_t)(millis() - hxRestartAt) >= 0) {
       scale.power_up();
@@ -291,7 +359,11 @@ void scaleLoop() {
     pushSample(v);
     lastOk = millis();
     hxEverOk = true;
+#if DEMO_SIMULATED_WEIGHT
+    simUpdateFromLoad();
+#else
     updateWeight();
+#endif
     collectFeed(v);
   } else if (millis() - lastOk > HX_STALL_MS) {
     Serial.println("HX711 not ready -> power cycle");
@@ -306,11 +378,18 @@ void scaleLoop() {
     Serial.println("Measurement failed: HX711 not responding");
     showMessage("TARE FAILED", "check HX711", SHORT_MSG_MS, false);
   }
+#if DEMO_SIMULATED_WEIGHT
+  simAnimate();
 #endif
 }
 
 // ---------- USB serial commands ----------
 void printScaleInfo() {
+#if DEMO_SIMULATED_WEIGHT
+  Serial.printf("DEMO: empty=%.0f counts, change=%.0f counts (on>=%.0f, off<%.0f), loaded=%d, goal=%.0f g, shown=%.0f g, net=%lu g\n",
+                emptyRaw, simDelta, PRESENCE_ON_COUNTS, PRESENCE_OFF_COUNTS, (int)simLoaded, simGoal, wd, (unsigned long)netGrams());
+  return;
+#endif
   Serial.printf("zero=%ld points=%d total=%.1f g net=%lu g spread=%.1f g stable=%d\n",
                 zeroOffset, nPts, lastTotal, (unsigned long)netGrams(), lastSpread, (int)weightStable());
   for (int i = 0; i < nPts; i++) Serial.printf("  %.0f g -> %.0f counts\n", pts[i].g, pts[i].d);
@@ -320,6 +399,13 @@ void handleSerialLine(char* line) {
   while (*line == ' ') line++;
   if (*line == 0) return;
   char cmd = line[0];
+#if DEMO_SIMULATED_WEIGHT
+  // Demo mode: the weight is generated, so there is nothing to calibrate ('t' re-zeroes the empty cart).
+  if (cmd == 'c' || cmd == 'r') {
+    Serial.println("Demo mode: weights are generated, calibration commands are ignored");
+    return;
+  }
+#endif
   if (cmd == 'M') {
 #if BENCH_SERIAL_MOTOR && ENABLE_MOTORS
     int l, r;

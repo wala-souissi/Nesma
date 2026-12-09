@@ -63,8 +63,16 @@ int      colGot = 0, colTarget = 0;
 int64_t  colSum = 0;
 uint32_t colStart = 0;
 float    colMass = 0;
-// simulated weight (DEMO_SIMULATED_WEIGHT)
-uint32_t simCur = 0, simTarget = 0, simPrevTarget = 0, simNext = 0;
+// demo mode (DEMO_SIMULATED_WEIGHT): presence detection + generated weight
+float    emptyRaw = 0;                 // raw counts of the empty cart
+bool     zeroReady = false;
+bool     simLoaded = false;            // something is on the cart
+uint32_t simSince = 0, simStepAt = 0;
+float    simTarget1 = 0;               // weight (g) chosen at the first placement
+float    simK = 0;                     // generated grams per raw count
+bool     simKReady = false;
+float    simGoal = 0;                  // weight (g) the display is heading to
+float    simDelta = 0;                 // |raw - empty| (counts)
 
 // ---------------- harvest ----------------
 int      vegIdx = -1;                  // -1 = "Select Veg:"

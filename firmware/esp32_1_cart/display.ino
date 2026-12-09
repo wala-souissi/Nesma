@@ -40,12 +40,12 @@ void drawScreen() {
   msgActive = false;
 
   char l1[20], l2[20];
-#if !DEMO_SIMULATED_WEIGHT
   if (!hxEverOk && millis() > 3000) {            // the HX711 never answered
     lcdLine(0, "HX711 ERROR");
     lcdLine(1, "check wiring");
     return;
   }
+#if !DEMO_SIMULATED_WEIGHT
   if (nPts == 0) {                               // numbers would be meaningless
     lcdLine(0, "NOT CALIBRATED");
     lcdLine(1, "send c<grams>");
@@ -54,6 +54,12 @@ void drawScreen() {
   if (filled < SCALE_WIN) {
     lcdLine(0, "Starting...");
     lcdLine(1, "");
+    return;
+  }
+#else
+  if (!zeroReady) {                              // measuring the empty cart at power-up
+    lcdLine(0, "Starting...");
+    lcdLine(1, "keep cart empty");
     return;
   }
 #endif
