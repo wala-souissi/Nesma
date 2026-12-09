@@ -50,8 +50,6 @@ Every tunable value (distances, speeds, timeouts, thresholds, pins) is in the `c
 
 If one part is missing (SD, RTC, BLE, VL53L0X) the Serial monitor says so and the rest keeps running (with `USE_VL53L0X 1`, the cart does not *move* without the VL53L0X, see below).
 
-> **Current state: the front sensor is OFF** (`USE_VL53L0X 0` in `esp32_2_follow/config.h`), because it does not start reliably on our cart. The cart follows the tag and stops for the side sensors, but it does **not** slow down or stop at 40 cm from the person. Keep someone next to it, ready to cut the power.
-
 ## 4. Calibrating the real scale (ONLY when `DEMO_SIMULATED_WEIGHT` is 0)
 
 Skip this section in demo mode (`c` and `r` are ignored there; `t` re-zeroes the empty cart).
