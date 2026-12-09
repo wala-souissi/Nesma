@@ -67,13 +67,13 @@ match the proposal (see "Mapping" below).
 ```
 `pending` = closed sessions the phone has not acknowledged. The app disconnects if `cart` is not the farmer's cart.
 
-**load**: one per vegetable, when FINISH (first press) saves it
+**load**: one per vegetable, when FINISH saves it
 ```json
 {"type":"load","session":"0142-000012","seq":1,"product":0,"name":"طماطم","kg":1.700,"ts":1765190000}
 ```
 `product` = button 0 Tomato, 1 Pepper, 2 Onion. `name` = the product name the phone sent in `config` (omitted before the first config; the app then uses the farmer's product for that button). `ts` = unix UTC seconds, omitted if the clock is not set. A `"sim":true` field is added when `DEMO_SIMULATED_WEIGHT` is 1 (the app ignores it).
 
-**finish**: the harvest is closed (FINISH, second press)
+**finish**: the harvest is closed (same FINISH press, right after its `load` messages)
 ```json
 {"type":"finish","session":"0142-000012","seq":3,"loads":2,"ts":1765190600}
 ```
@@ -124,12 +124,12 @@ Each TSOP output goes LOW during a burst. ESP32 #2 counts falling edges per rece
 
 ## 4. Files written on the SD card (ESP32 #1)
 
-`/harvest.csv` : one row per vegetable saved at FINISH (first press)
+`/harvest.csv` : one row per vegetable saved at FINISH
 ```
 time,session,worker,item,grams,source
 2026-12-10 09:31:05,0142-000012,Amira,Tomato,1700,MEASURED
 ```
-`/sessions.csv` : one row when the harvest is closed (second FINISH)
+`/sessions.csv` : one row when the harvest is closed (FINISH)
 ```
 time,session,worker,tomato_g,pepper_g,onion_g,total_g,sent
 2026-12-10 09:40:12,0142-000012,Amira,1700,800,0,2500,0

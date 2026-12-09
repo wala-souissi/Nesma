@@ -64,15 +64,16 @@ int64_t  colSum = 0;
 uint32_t colStart = 0;
 float    colMass = 0;
 // demo mode (DEMO_SIMULATED_WEIGHT): presence detection + generated weight
-float    emptyRaw = 0;                 // raw counts of the empty cart
+float    simBase = 0;                  // raw counts that mean "nothing new on the cart"
+int      simDir = 0;                   // load cell direction, learned at the first item (0 = not yet)
 bool     zeroReady = false;
-bool     simLoaded = false;            // something is on the cart
+bool     simCapture = false;           // take the next settled reading as simBase
+bool     simLoaded = false;            // an item is being weighed
 uint32_t simSince = 0, simStepAt = 0;
-float    simTarget1 = 0;               // weight (g) chosen at the first placement
-float    simK = 0;                     // generated grams per raw count
-bool     simKReady = false;
+float    simPrevTarget = 0;
+float    simItemD = 0;                 // counts of the item(s) being weighed
 float    simGoal = 0;                  // weight (g) the display is heading to
-float    simDelta = 0;                 // |raw - empty| (counts)
+float    simDelta = 0;                 // change from simBase (counts)
 
 // ---------------- harvest ----------------
 int      vegIdx = -1;                  // -1 = "Select Veg:"
@@ -97,6 +98,9 @@ char     lcdShown[2][17] = {"", ""};
 char     msg0[17] = "", msg1[17] = "";
 bool     msgActive = false, msgFinal = false;
 uint32_t msgUntil = 0;
+uint32_t finalG[4] = {0, 0, 0, 0};     // end of harvest: Tomato, Pepper, Onion, total
+int      finalNext = -1;               // next final screen (-1 = none)
+bool     ackWaiting = false;           // show "Label published" after the final screens
 uint32_t lastLcd = 0, lastDebug = 0;
 
 // ---------------- Bluetooth ----------------
@@ -130,7 +134,7 @@ void setup() {
   Serial.println();
   Serial.println("=== NESMA cart - ESP32 #1 (firmware " FW_VERSION ") ===");
 #if DEMO_SIMULATED_WEIGHT
-  Serial.println("*** DEMO: all weights are SIMULATED (no load cell is read) ***");
+  Serial.println("*** DEMO: the weight numbers are SIMULATED (the load cell only detects an item) ***");
 #endif
 
   // 1. buttons

@@ -24,7 +24,28 @@ void showMessage(const char* l1, const char* l2, uint32_t ms, bool isFinal) {
   msgFinal = isFinal;
 }
 
-void clearMessage() { msgActive = false; msgFinal = false; }
+void clearMessage() { msgActive = false; msgFinal = false; finalNext = -1; ackWaiting = false; }
+
+// After "Harvest sent": "Final Tomato", "Final Pepper"..., "Final total", then
+// "Label published" if the phone already confirmed. Returns false when there is nothing left.
+bool nextFinalScreen() {
+  if (finalNext < 0) return false;
+  while (finalNext < 3 && finalG[finalNext] == 0) finalNext++;
+  if (finalNext <= 3) {
+    char l1[20], l2[20];
+    if (finalNext == 3) strlcpy(l1, "Final total", sizeof(l1));
+    else snprintf(l1, sizeof(l1), "Final %s", VEG_NAME[finalNext]);
+    weightText(l2, sizeof(l2), finalG[finalNext]);
+    finalNext++;
+    showMessage(l1, l2, FINAL_ITEM_MS, true);
+    return true;
+  }
+  finalNext = -1;
+  if (!ackWaiting) return false;
+  ackWaiting = false;
+  showMessage("Label published", "on the phone", SHORT_MSG_MS, false);
+  return true;
+}
 
 // "Weight: 1.25 kg"
 void weightText(char* out, size_t n, uint32_t grams) {
@@ -32,6 +53,7 @@ void weightText(char* out, size_t n, uint32_t grams) {
 }
 
 void drawScreen() {
+  if (msgActive && (int32_t)(millis() - msgUntil) >= 0) nextFinalScreen();
   if (msgActive && (int32_t)(millis() - msgUntil) < 0) {
     lcdLine(0, msg0);
     lcdLine(1, msg1);

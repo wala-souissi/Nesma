@@ -226,7 +226,8 @@ static void handlePhoneMessage(const char* raw) {
   if (strcmp(type, "ack") == 0) {
     acknowledgeSession(id);
     Serial.printf("BLE: ACK %s (published)\n", id);
-    showMessage("Label published", "on the phone", SHORT_MSG_MS, false);
+    if (finalNext >= 0) ackWaiting = true;                 // the final weights are on the LCD: show it after them
+    else showMessage("Label published", "on the phone", SHORT_MSG_MS, false);
   } else if (strcmp(type, "resend") == 0) {
     SessionRec* s = findSession(id);
     Serial.printf("BLE: RESEND %s%s\n", id, s ? "" : " (unknown)");

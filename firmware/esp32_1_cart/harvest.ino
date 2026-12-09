@@ -6,12 +6,12 @@
 //  TARE (vegetable active)  bank the shown weight, the display restarts at 0,
 //                           the same vegetable stays selected.
 //  TARE (nothing selected)  re-zero the EMPTY scale (see IDLE_TARE_REZERO).
-//  FINISH (vegetable active)  bank + save every banked vegetable on the SD
-//                           card (one row each, sent to the phone as a "load"),
-//                           back to "Select Veg:".
-//  FINISH (nothing selected, something saved)  close the session: summary
-//                           on the SD card, sent to the phone ("finish"),
-//                           new session id.
+//  item taken off (demo)    its weight is banked too, the display returns to 0.
+//  FINISH                   bank + save every banked vegetable (name + weight):
+//                           one SD row and one "load" to the phone each, then the
+//                           harvest is closed ("finish"): the app makes the label.
+//                           The LCD shows each final weight and the total.
+//                           (ONE_PRESS_FINISH 0: the closing needs a second press.)
 //
 // Every action that reads the weight waits (up to STABLE_WAIT_MS) for a
 // settled reading, without blocking the loop.
@@ -96,8 +96,8 @@ void resetOpenSession() {
 
 void doVegetable(int v) {
   if (vegIdx >= 0) bankCurrent();                 // keep what the previous vegetable got
+  weightRebase();                                 // the new one starts at 0.00 kg
   vegIdx = v;
-  weightRebase();                                 // its weight starts again at 0.00 kg
   DBG("Vegetable: %s\n", VEG_NAME[v]);
 }
 
@@ -124,6 +124,10 @@ void closeSession() {
 
   sessionNum++;                                   // never reused (saved after the row is on the SD card)
   prefs.putUInt("sess", sessionNum);
+  for (int i = 0; i < 3; i++) finalG[i] = sessG[i];
+  finalG[3] = total;
+  finalNext = 0;                                  // the LCD shows them after "Harvest sent"
+  ackWaiting = false;
   resetOpenSession();
   makeSessionId();
 
@@ -147,6 +151,9 @@ void doFinish() {
     }
     vegIdx = -1;
     weightRebase();                               // deep tare: counters cleared, next vegetable starts at 0
+#if ONE_PRESS_FINISH
+    if (sessLoads > 0) { closeSession(); return; }
+#endif
     if (nSaved == 0) {
       Serial.println("FINISH: nothing to save (0 g)");
       showMessage("Nothing to save", "Weight: 0.00 kg", SHORT_MSG_MS, false);

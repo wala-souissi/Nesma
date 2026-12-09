@@ -12,7 +12,7 @@
 // Feature flags
 // ---------------------------------------------------------------------
 #define NESMA_DEBUG        1   // 1 = a status line every DEBUG_PERIOD_MS
-#define USE_VL53L0X         1   // 0 = no front sensor (bench test of the IR only): the front is treated as clear
+#define USE_VL53L0X         0   // 0 = no front sensor (bench test of the IR only): the front is treated as clear
 #define USE_SIDE_SONARS     1   // 0 = ignore the two HC-SR04 (they are "clear")
 #define RGB_ACTIVE_HIGH     1   // HW-479: 1 = a HIGH pin lights the colour (common cathode); 0 = common anode
 #define PROPORTIONAL_STEER  1   // 1 = proportional steering, 0 = fixed turn left / right
@@ -72,3 +72,5 @@ constexpr uint32_t SONAR_GAP_MS      = 40;     // between two HC-SR04 triggers (
 constexpr uint32_t SONAR_TIMEOUT_US  = 30000;  // no echo after 30 ms = no echo
 constexpr uint32_t VL53_PERIOD_MS    = 50;     // continuous ranging period
 constexpr uint32_t FRONT_TIMEOUT_MS  = 400;    // VL53L0X silent this long = sensor error = stop
+constexpr uint32_t VL53_I2C_HZ       = 20000;  // measured on our wiring: 20 kHz = 200/200 good, 100 kHz loses messages
+constexpr uint32_t FRONT_RETRY_MS    = 2000;   // while stopped in ERROR: try to start the VL53L0X again this often

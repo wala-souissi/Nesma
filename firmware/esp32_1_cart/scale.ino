@@ -90,17 +90,38 @@ uint32_t netGrams() {
 
 #if DEMO_SIMULATED_WEIGHT
 // ---------------------------------------------------------------------
-// DEMO MODE: the load cell only tells WHEN something is on the cart.
-// The weight NUMBER is generated:
-//   - something is placed  -> after PRESENCE_CONFIRM_MS the weight starts to grow in steps
-//                             (20-90 g every 1.2-2.6 s) toward a random value (100-500 g);
-//   - it is taken off      -> the weight returns to 0 at once;
-//   - more is added / part is removed -> the weight follows in proportion (the first
-//     placement fixes a random "grams per count" factor).
+// DEMO MODE: the load cell only tells WHEN something is placed or taken off.
+// The weight NUMBER is generated (same steps as demo_mode_v2):
+//   - nothing placed, or no vegetable selected -> 0.00 kg, it never moves by itself;
+//   - an item is placed   -> the weight grows in steps (20-90 g every 1.2-2.6 s) up to
+//                            a random value (100-500 g), then stays there;
+//   - another item is added on top -> it grows again by a new random value;
+//   - an item is taken off -> what was shown is SAVED for the vegetable, back to 0.00 kg;
+//   - TARE / other vegetable / FINISH -> saved, 0.00 kg, and it stays 0.00 kg until a NEW
+//     item is placed, even if the old one is still on the cart.
+//
+// simBase = raw counts that mean "nothing new on the cart". simDir = +1 / -1: direction of
+// the load cell, learned at the first item (the cart must be EMPTY at power-up).
 // ---------------------------------------------------------------------
 static float simRound10(float g) { return roundf(g / 10.0f) * 10.0f; }
-static float simRandomTarget() {
-  return (float)(random(SIM_TARGET_MIN_G / 10, SIM_TARGET_MAX_G / 10 + 1) * 10);
+
+static float simRandomTarget() {                      // different from the last one, like demo_mode_v2
+  float t;
+  do {
+    t = (float)(random(SIM_TARGET_MIN_G / 10, SIM_TARGET_MAX_G / 10 + 1) * 10);
+  } while (simPrevTarget != 0 && fabsf(t - simPrevTarget) < 60);
+  simPrevTarget = t;
+  return t;
+}
+
+// The item on the cart is counted: show 0 and wait for a new item.
+void simCountDone() {
+  if (simLoaded) simCapture = true;                   // what is on the cart now becomes "nothing new"
+  simLoaded = false;
+  simSince = 0;
+  simGoal = 0;
+  wd = 0;
+  startW = 0;
 }
 
 // Called at every HX711 sample.
@@ -109,78 +130,108 @@ void simUpdateFromLoad() {
   long lo, hi;
   if (!windowStats(m, lo, hi)) return;                // window not full yet
   uint32_t now = millis();
-  if (!zeroReady) {                                   // the cart is empty at power-up
-    emptyRaw = m;
-    zeroReady = true;
-    Serial.printf("Demo: empty-cart reference = %.0f counts (power up with the cart EMPTY)\n", emptyRaw);
-    return;
-  }
-  simDelta = fabsf(m - emptyRaw);                     // slow, filtered change (used for the weight value)
   lastSpread = (float)(hi - lo);
   bool settled = lastSpread < SIM_STABLE_COUNTS;
+  if (!zeroReady) {                                   // the cart is empty at power-up
+    simBase = m;
+    zeroReady = true;
+    Serial.printf("Demo: empty-cart reference = %.0f counts (power up with the cart EMPTY)\n", simBase);
+    return;
+  }
+  if (simCapture) {                                   // after TARE / vegetable change / FINISH
+    if (!settled) return;
+    simBase = m;
+    simCapture = false;
+    return;
+  }
   // Presence is judged on the last 3 samples (median) so placing / removing is seen quickly.
   long s1 = sampleBuf[(bufIdx + SCALE_WIN - 1) % SCALE_WIN];
   long s2 = sampleBuf[(bufIdx + SCALE_WIN - 2) % SCALE_WIN];
   long s3 = sampleBuf[(bufIdx + SCALE_WIN - 3) % SCALE_WIN];
-  long med = max(min(s1, s2), min(max(s1, s2), s3));
-  float fastDelta = fabsf((float)med - emptyRaw);
+  float med = (float)max(min(s1, s2), min(max(s1, s2), s3));
+  float fast = (simDir == 0) ? fabsf(med - simBase) : simDir * (med - simBase);
+  simDelta   = (simDir == 0) ? fabsf(m - simBase)   : simDir * (m - simBase);
 
   if (!simLoaded) {
-    if (fastDelta >= PRESENCE_ON_COUNTS) {
+    if (fast >= PRESENCE_ON_COUNTS) {
       if (simSince == 0) simSince = now;
-      if (now - simSince >= PRESENCE_CONFIRM_MS) {    // something was placed on the cart
-        simLoaded = true;
-        simSince = 0;
-        simKReady = false;
-        simTarget1 = simRandomTarget();
-        simGoal = simTarget1;
-        simStepAt = now + SIM_START_DELAY_MS;
-        DBG("[DEMO] load detected (%.0f counts): weight grows toward %.0f g\n", fastDelta, simTarget1);
-      }
+      if (now - simSince < PRESENCE_CONFIRM_MS) return;
+      if (simDir == 0) simDir = (med > simBase) ? 1 : -1;
+      if (vegIdx < 0) return;                         // "Select Veg:" -> 0.00 kg until a vegetable is chosen
+      simLoaded = true;                               // an item was placed
+      simSince = 0;
+      simItemD = 0;
+      simGoal = simRandomTarget();
+      simStepAt = now + SIM_START_DELAY_MS;
+      DBG("[DEMO] item placed (%.0f counts): weight grows to %.0f g\n", fast, simGoal);
     } else {
       simSince = 0;
-      if (settled && simDelta < PRESENCE_OFF_COUNTS) emptyRaw += (m - emptyRaw) * EMPTY_TRACK_ALPHA;   // drift
+      if (!settled) return;
+      if (simDelta < -PRESENCE_OFF_COUNTS) simBase = m;                                        // an old item was taken off
+      else if (simDelta < PRESENCE_OFF_COUNTS) simBase += (m - simBase) * EMPTY_TRACK_ALPHA;   // slow drift
     }
+    return;
+  }
+
+  // ---- an item is on the cart ----
+  float off = max(PRESENCE_OFF_COUNTS, simItemD * PRESENCE_OFF_PART);
+  if (fast < off) {
+    if (simSince == 0) simSince = now;
+    if (now - simSince < PRESENCE_CONFIRM_MS) return;
+    if (vegIdx >= 0) bankG[vegIdx] += netGrams();     // taken off: keep its weight for FINISH
+    DBG("[DEMO] item taken off: %lu g saved, %s total = %lu g\n", (unsigned long)netGrams(),
+        vegIdx >= 0 ? VEG_NAME[vegIdx] : "-", vegIdx >= 0 ? (unsigned long)bankG[vegIdx] : 0UL);
+    simLoaded = false;
+    simSince = 0;
+    simGoal = 0;
+    wd = 0;
+    return;
+  }
+  simSince = 0;
+  if (!settled) return;
+  if (simItemD == 0) {
+    simItemD = simDelta;                              // first settled reading of this item
+  } else if (simDelta - simItemD >= PRESENCE_ON_COUNTS) {      // another item on top
+    float extra = simRandomTarget();
+    simGoal += extra;
+    simItemD = simDelta;
+    simStepAt = now + SIM_START_DELAY_MS;
+    DBG("[DEMO] another item added: +%.0f g, weight grows to %.0f g\n", extra, simGoal);
+  } else if (simItemD - simDelta >= PRESENCE_ON_COUNTS) {      // only a part was taken off
+    float g = simRound10(simGoal * simDelta / simItemD);
+    if (g < 10) g = 10;
+    simGoal = g;
+    simItemD = simDelta;
+    if (wd > simGoal) {                               // the part that left is saved too
+      if (vegIdx >= 0) bankG[vegIdx] += (uint32_t)lroundf(wd - simGoal);
+      wd = simGoal;
+    }
+    DBG("[DEMO] a part was taken off: %.0f g left\n", simGoal);
   } else {
-    if (fastDelta < PRESENCE_OFF_COUNTS) {
-      if (simSince == 0) simSince = now;
-      if (now - simSince >= PRESENCE_CONFIRM_MS) {    // taken off
-        simLoaded = false;
-        simSince = 0;
-        simGoal = 0;
-        DBG("[DEMO] load removed: weight back to 0\n");
-      }
-    } else {
-      simSince = 0;
-      if (settled) {
-        if (!simKReady) { simK = simTarget1 / simDelta; simKReady = true; }
-        float g = simRound10(simK * simDelta);        // follows more weight added / part removed
-        if (fabsf(g - simGoal) >= SIM_GOAL_SNAP_G) simGoal = g;
-      }
-    }
+    simItemD += (simDelta - simItemD) * EMPTY_TRACK_ALPHA;     // slow drift
   }
 }
 
-// Moves the displayed weight toward the goal: up in steps, down at once.
+// Moves the displayed weight toward the goal in small, slow steps.
 void simAnimate() {
-  if (wd > simGoal) {
-    wd = simGoal;
-  } else if (wd < simGoal && (int32_t)(millis() - simStepAt) >= 0) {
-    float step = (float)(random(SIM_STEP_MIN_G / 10, SIM_STEP_MAX_G / 10 + 1) * 10);
-    if (simGoal - wd < 60) step = simGoal - wd;       // smooth landing on the goal
-    wd += step;
-    if (wd > simGoal) wd = simGoal;
-    simStepAt = millis() + random(SIM_INTERVAL_MIN_MS, SIM_INTERVAL_MAX_MS + 1);
-    DBG("[DEMO] simulated weight: %.0f g\n", wd);
-  }
-  if (wd < startW) startW = wd;                       // cart emptied: counting restarts from the lower level
+  if (!simLoaded || wd >= simGoal || (int32_t)(millis() - simStepAt) < 0) return;
+  float step = (float)(random(SIM_STEP_MIN_G / 10, SIM_STEP_MAX_G / 10 + 1) * 10);
+  if (simGoal - wd < 60) step = simGoal - wd;         // smooth landing on the goal
+  wd += step;
+  if (wd > simGoal) wd = simGoal;
+  simStepAt = millis() + random(SIM_INTERVAL_MIN_MS, SIM_INTERVAL_MAX_MS + 1);
+  DBG("[DEMO] simulated weight: %.0f g%s\n", wd, wd >= simGoal ? " (final)" : "");
 }
 #endif
 
 // The displayed weight restarts at 0 (nothing is lost: the caller banked it first).
 void weightRebase() {
+#if DEMO_SIMULATED_WEIGHT
+  simCountDone();
+#else
   startW = wd;
   unstableSince = 0;
+#endif
 }
 
 // ---------- setup ----------
@@ -240,7 +291,8 @@ void collectStart(uint8_t kind, int target, float mass) {
 
 void finishZero(long v) {
 #if DEMO_SIMULATED_WEIGHT
-  emptyRaw = (float)v;                                // new "empty cart" reference
+  simBase = (float)v;                                 // new "nothing on the cart" reference
+  simCapture = false;
   zeroReady = true;
   fillWindow(v);
   simLoaded = false; simSince = 0; simGoal = 0; wd = 0; startW = 0;
@@ -333,13 +385,6 @@ bool scaleBusy() { return colKind != COL_NONE; }
 
 // Zero of the empty scale (TARE with nothing selected, or serial 't').
 void startHardwareZero() {
-#if DEMO_SIMULATED_WEIGHT
-  if (simLoaded) {                                    // zeroing with a load would break the detection
-    Serial.println("Demo: take the load off the cart before TARE (zero)");
-    showMessage("Remove the load", "then press TARE", SHORT_MSG_MS, false);
-    return;
-  }
-#endif
   collectStart(COL_ZERO, ZERO_SAMPLES, 0);
   Serial.println("Zeroing the empty scale...");
 }
@@ -386,8 +431,8 @@ void scaleLoop() {
 // ---------- USB serial commands ----------
 void printScaleInfo() {
 #if DEMO_SIMULATED_WEIGHT
-  Serial.printf("DEMO: empty=%.0f counts, change=%.0f counts (on>=%.0f, off<%.0f), loaded=%d, goal=%.0f g, shown=%.0f g, net=%lu g\n",
-                emptyRaw, simDelta, PRESENCE_ON_COUNTS, PRESENCE_OFF_COUNTS, (int)simLoaded, simGoal, wd, (unsigned long)netGrams());
+  Serial.printf("DEMO: base=%.0f counts, change=%.0f counts (item on>=%.0f, off<%.0f), item=%d, goal=%.0f g, shown=%lu g\n",
+                simBase, simDelta, PRESENCE_ON_COUNTS, PRESENCE_OFF_COUNTS, (int)simLoaded, simGoal, (unsigned long)netGrams());
   return;
 #endif
   Serial.printf("zero=%ld points=%d total=%.1f g net=%lu g spread=%.1f g stable=%d\n",

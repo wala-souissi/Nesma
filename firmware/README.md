@@ -24,7 +24,7 @@ Every tunable value (distances, speeds, timeouts, thresholds, pins) is in the `c
 | HX711 | #1 | bogde *or* Rob Tillaart: only the common functions are used |
 | NimBLE-Arduino (h2zero) **2.x** | #1 | Bluetooth |
 | ArduinoJson **7.x** | #1 | Bluetooth messages |
-| Adafruit VL53L0X | #2 | front distance |
+| VL53L0X (**Pololu**) | #2 | front distance. Not the Adafruit one: it fails to start on our sensor (error -6) |
 | SD, SPI, Wire, Preferences | #1, #2 | come with the ESP32 package |
 
 - Open `esp32_1_cart/esp32_1_cart.ino` (the other tabs open with it) and `esp32_2_follow/esp32_2_follow.ino`.
@@ -48,7 +48,9 @@ Every tunable value (distances, speeds, timeouts, thresholds, pins) is in the `c
 4. Link the boards and test the following (section 7).
 5. Phone: install `application/dist/nesma.apk` (real Bluetooth), sign in as the farmer (section 8).
 
-If one part is missing (SD, RTC, BLE, VL53L0X) the Serial monitor says so and the rest keeps running (except the cart does not *move* without the VL53L0X, see below).
+If one part is missing (SD, RTC, BLE, VL53L0X) the Serial monitor says so and the rest keeps running (with `USE_VL53L0X 1`, the cart does not *move* without the VL53L0X, see below).
+
+> **Current state: the front sensor is OFF** (`USE_VL53L0X 0` in `esp32_2_follow/config.h`), because it does not start reliably on our cart. The cart follows the tag and stops for the side sensors, but it does **not** slow down or stop at 40 cm from the person. Keep someone next to it, ready to cut the power.
 
 ## 4. Calibrating the real scale (ONLY when `DEMO_SIMULATED_WEIGHT` is 0)
 
@@ -74,6 +76,8 @@ If the display never settles, raise `STABLE_G` in `config.h` to 6.
 
 ## 5. Weighing and harvest flow (ESP32 #1)
 
+Order for each item: **vegetable button → put the item → wait until the weight stops → take it off (or TARE)**. FINISH once at the end.
+
 LCD, two lines: `Select Veg:` / `Weight: 0.00 kg`. A `*` at the end of line 1 means the phone is connected.
 
 | Button | Action |
@@ -81,21 +85,21 @@ LCD, two lines: `Select Veg:` / `Weight: 0.00 kg`. A `*` at the end of line 1 me
 | TOMATO / PEPPER / ONION | line 1 = vegetable, weight restarts at 0.00 kg. The previous vegetable's weight is **banked**. |
 | TARE (vegetable active) | `Taring...`, the shown weight is banked, the display returns to 0.00 kg, same vegetable. |
 | TARE (nothing selected) | re-zeros the empty scale (`IDLE_TARE_REZERO`). Do this with the cart **empty**. |
-| FINISH (vegetable active) | banks the shown weight and saves **every banked vegetable**: one row in `/harvest.csv` each, one `load` to the phone each. Back to `Select Veg:`. |
-| FINISH again (nothing selected, at least one vegetable saved) | closes the harvest: row in `/sessions.csv`, `finish` to the phone, LCD `Harvest sent` (or `Harvest saved` if the phone is not connected) + total for 4 s, new session id. |
+| item taken off (demo mode) | its weight is **banked** for the vegetable, the display returns to 0.00 kg. |
+| FINISH | saves **every banked vegetable** (one row in `/harvest.csv` and one `load` to the phone each) and closes the harvest (row in `/sessions.csv`, `finish` to the phone: the app makes the label). LCD: `Harvest sent` (or `Harvest saved` without a phone), each final weight, the total, then `Select Veg:`. |
 
 Every action waits up to 1.5 s for a settled weight; nothing blocks.
-If you meant "FINISH again" differently, tell the team before changing `doFinish()` in `harvest.ino`.
+`ONE_PRESS_FINISH 0` in `config.h` brings back the two-press version (first FINISH saves, second closes).
 
 ## 6. Test 1: ESP32 #2 alone
 
-1. Upload, open the serial monitor. Expect `VL53L0X: ok`, state `SEARCH`, RGB **blue**.
+1. Upload, open the serial monitor. Expect `VL53L0X: disabled in config.h` (or `VL53L0X: ok` with `USE_VL53L0X 1`), state `SEARCH`, RGB **blue**.
 2. Power the IR tag (Uno + power bank) and point it at the receivers. The 200 ms status line shows
    `IR L=.. C=.. R=..`: a good signal is 20-40 edges per 100 ms, state becomes `FOLLOW` (green).
 3. Cover the tag: after 1 s the state returns to `SEARCH`.
 4. Put a hand 30 cm from a side sensor: `OBSTACLE`, red LED on, RGB red. Move away (> 45 cm): it resumes.
-5. Hand at 35 cm in front: `HOLD` (yellow). Above 50 cm it moves again.
-6. No VL53L0X wired? Set `USE_VL53L0X 0` in `config.h` to test the IR alone (the front is then "clear"). With `USE_VL53L0X 1` and no sensor the cart stays in `ERROR` (red blinking) **on purpose**: a missing sensor must stop the cart.
+5. Only with `USE_VL53L0X 1`: hand at 35 cm in front: `HOLD` (yellow). Above 50 cm it moves again.
+6. With `USE_VL53L0X 0` (default now) the front is always "clear" (`F=999`). To check the sensor alone, use `test_i2c_scan/` and `test_vl53l0x/`. With `USE_VL53L0X 1` and no sensor the cart stays in `ERROR` (red blinking) **on purpose**: a missing sensor must stop the cart.
 7. If the cart would turn **away** from the tag, set `STEER_INVERT 1`.
 
 ## 7. Test 2 and 3: motors, then both boards
@@ -112,8 +116,8 @@ If you meant "FINISH again" differently, tell the team before changing `doFinish
 2. Do the flow of section 5. `/harvest.csv` and `/sessions.csv` appear on the card (see PROTOCOL.md section 4).
 3. App (real Bluetooth build): sign in as the farmer, **Season products** = Tomato, Pepper, Onion **in that order** (the buttons are 1, 2, 3), open **الشاريو**, scan, connect to `NESMA-CART-0142`. The cart's `CART_ID` must be the farmer's cart ID in the app.
 4. Serial shows `BLE config: products ... worker "<name>"`; the `*` appears on the LCD.
-5. Second FINISH: the LCD says `Harvest sent`, then `Label published` when the app has published; the label shows the farmer's name, the vegetables with their weights and the total.
-6. **No phone:** disconnect, harvest, FINISH twice: `Harvest saved`, `sent=0` in `/sessions.csv`. Reconnect: the session is sent and published automatically, `sent` becomes `1`.
+5. FINISH: the LCD says `Harvest sent`, then `Label published` when the app has published; the label shows the farmer's name, the vegetables with their weights and the total.
+6. **No phone:** disconnect, harvest, FINISH: `Harvest saved`, `sent=0` in `/sessions.csv`. Reconnect: the session is sent and published automatically, `sent` becomes `1`.
 7. Power-cycle the cart before reconnecting: the session is rebuilt from the SD card (`Restored from SD: ...`).
 
 ## 9. Demo mode (generated weight, real load detection) = the default
@@ -122,14 +126,15 @@ If you meant "FINISH again" differently, tell the team before changing `doFinish
 
 **The load cell still tells WHEN something is on the cart. Only the weight NUMBER is generated.** There is no calibration.
 
-1. **Power up with the cart EMPTY.** The cart takes the raw load-cell reading as its "empty" reference (LCD `Starting... keep cart empty` for about 2 s). To redo it later, take everything off and press TARE with no vegetable selected (or send `t`).
-2. **Put something on the cart.** After about 0.5 s the weight starts to grow: steps of 20-90 g (rounded to 10 g), one every 1.2-2.6 s, up to a random value between 100 and 500 g. Nothing on the cart = nothing happens.
-3. **Take it off.** The weight returns to `0.00 kg` at once (about 0.5 s).
-4. **Add more or remove part of it.** The first placement fixes a random "grams per count" factor, so the weight follows the load in proportion: a second identical item roughly doubles it, removing one halves it. A new placement after the cart was empty gets a new random value.
-5. Vegetables, TARE and FINISH work as in section 5: the weight shown is the weight added since the vegetable (or TARE) was chosen.
-6. A knock shorter than 0.25 s is ignored, and a slow drift of the empty reading is followed automatically.
+1. **Power up with the cart EMPTY** (LCD `keep cart empty` for about 2 s). If something was on it, empty the cart and press EN.
+2. **Nothing placed, or no vegetable selected:** `0.00 kg`, and it stays there.
+3. **An item is placed:** after about 0.5 s the weight grows in steps of 20-90 g, one every 1.2-2.6 s, up to a random value between 100 and 500 g, then stays there.
+4. **Another item on top:** the weight grows again by a new random value.
+5. **The item is taken off:** the weight that was shown is saved for the vegetable, the display returns to `0.00 kg`. Taking it off while the weight still grows saves only what was shown.
+6. **TARE / other vegetable / FINISH:** saved, `0.00 kg`, and it stays there until a **new** item is placed, even if the old one is still on the cart.
+7. A knock shorter than 0.25 s is ignored, and a slow drift is followed automatically.
 
-Everything else (SD card, RTC, Bluetooth to the app, motors) behaves exactly as with a real scale. Serial prints `[DEMO] load detected ...`, `[DEMO] simulated weight: ... g` and `[DEMO] load removed`. Send `p` to see the empty reference and the current change in raw counts.
+Everything else (SD card, RTC, Bluetooth to the app, motors) behaves exactly as with a real scale. Serial prints `[DEMO] item placed ...`, `[DEMO] simulated weight: ... g` and `[DEMO] item taken off ...`. Send `p` to see the reference and the current change in raw counts.
 
 Every CSV row has `source = SIMULATED`, and Bluetooth `load` messages carry `"sim":true`. **Never present these numbers as measurements.** The app does not show the `sim` marker, so a label published from a demo harvest looks like a real one.
 
@@ -151,4 +156,4 @@ Not run on the real boards or cart, so expect to tune and debug:
 - IR detection with the new emitter, the steering direction/gain, VL53L0X, HC-SR04 (echo level shifting is still a hardware to-do), and all L298N / motor settings (`MOTOR_MIN_DUTY`, ramps, inversion);
 - the two-board UART link and the 300 ms fail-safe.
 
-Known limits: a session keeps at most 24 loads in RAM for resend (all are on the SD card); without an SD card, pending sessions are lost at a reset; `TARE` with a vegetable active does not move the hardware zero, so unloading the cart *before* pressing TARE/FINISH lowers the weight that is banked.
+Known limits: a session keeps at most 24 loads in RAM for resend (all are on the SD card); without an SD card, pending sessions are lost at a reset; with the real scale (`DEMO_SIMULATED_WEIGHT 0`) unloading the cart *before* pressing TARE/FINISH lowers the weight that is banked (in demo mode it is kept).

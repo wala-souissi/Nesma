@@ -15,12 +15,13 @@
 // uses millis() and interrupts.
 // =====================================================================
 #include <Arduino.h>
-#include <Wire.h>
 #include "driver/gpio.h"
 #include "config.h"
 #if USE_VL53L0X
-  #include <Adafruit_VL53L0X.h>
-  Adafruit_VL53L0X lox;
+  #include <VL53L0X.h>      // "VL53L0X" by Pololu (the Adafruit one fails on our sensor: error -6)
+  #include "softwire.h"     // software I2C: a bad sensor link can never crash the board
+  VL53L0X lox;
+  SoftWire frontBus(PIN_SDA, PIN_SCL);
 #endif
 
 enum State : uint8_t { ST_SEARCH, ST_FOLLOW, ST_HOLD, ST_OBSTACLE, ST_ERROR };
@@ -153,14 +154,43 @@ void sonarService(uint32_t nowMs) {
 }
 
 // ---------------- VL53L0X ----------------
+#if USE_VL53L0X
+bool frontStart() {                                   // only called while the cart is stopped
+  frontBus.setClock(VL53_I2C_HZ);
+  frontBus.beginPins();
+  // Software reset: restarting the ESP32 does not restart the sensor.
+  lox.writeReg(0xFF, 0x00); lox.writeReg(0x80, 0x00);
+  lox.writeReg(0xBF, 0x00); delay(5); lox.writeReg(0xBF, 0x01); delay(5);
+  if (!lox.init()) return false;
+  lox.startContinuous(VL53_PERIOD_MS);
+  return true;
+}
+#endif
+
 void frontService(uint32_t nowMs) {
 #if USE_VL53L0X
+  // Sensor missing or silent: the cart is already stopped (ERROR), so try to start it again every 2 s.
+  static uint32_t lastRetry = 0;
+  if ((!vl53Ok || nowMs - lastFrontMs > FRONT_TIMEOUT_MS) && state == ST_ERROR && cmdL == 0 && cmdR == 0) {
+    if (nowMs - lastRetry < FRONT_RETRY_MS) return;
+    vl53Ok = frontStart();
+    lastRetry = millis();
+    if (vl53Ok) Serial.println("VL53L0X: started again");
+    return;                                           // still ERROR until a real measurement arrives
+  }
   if (!vl53Ok) return;
-  if (lox.isRangeComplete()) {
-    uint16_t mm = lox.readRange();
-    uint8_t status = lox.readRangeStatus();
+  static uint32_t lastPoll = 0;
+  if (nowMs - lastPoll < 10) return;                  // no need to ask the sensor more often
+  lastPoll = nowMs;
+  uint32_t errBefore = frontBus.errors;
+  uint8_t ready = lox.readReg(VL53L0X::RESULT_INTERRUPT_STATUS);
+  if (frontBus.errors != errBefore) return;                   // sensor does not answer: FRONT_TIMEOUT_MS -> ERROR
+  if ((ready & 0x07) != 0) {                          // a new measurement is waiting (the read below does not block)
+    uint8_t status = (lox.readReg(VL53L0X::RESULT_RANGE_STATUS) >> 3) & 0x0F;   // 11 = valid measurement
+    uint16_t mm = lox.readRangeContinuousMillimeters();
+    if (frontBus.errors != errBefore || lox.timeoutOccurred()) return;
     lastFrontMs = nowMs;
-    int cm = (status == 0 && mm < 2000) ? (int)(mm / 10) : NO_ECHO_CM;   // invalid / far = clear
+    int cm = (status == 11 && mm < 2000) ? (int)(mm / 10) : NO_ECHO_CM;   // invalid / far = clear
     frontHist[frontIdx] = cm;
     frontIdx = (frontIdx + 1) % 3;
     distFront = median3(frontHist);
@@ -294,16 +324,18 @@ void setup() {
   Serial.println("HC-SR04: left TRIG22/ECHO23, right TRIG18/ECHO19 (ECHO needs a 1k+2k divider: 5 V -> 3.3 V)");
 #endif
 
-  // VL53L0X (the library may reset the I2C pins: set them again)
-  Wire.begin(PIN_SDA, PIN_SCL);
+  // VL53L0X
 #if USE_VL53L0X
-  vl53Ok = lox.begin(0x29, false, &Wire);
-  Wire.begin(PIN_SDA, PIN_SCL);
+  lox.setBus(&frontBus);
+  lox.setTimeout(200);
+  for (int attempt = 1; attempt <= 3 && !vl53Ok; attempt++) {   // boot only: the cart is not moving yet
+    vl53Ok = frontStart();
+    if (!vl53Ok) { Serial.printf("VL53L0X: init attempt %d failed (I2C status %u)\n", attempt, lox.last_status); delay(100); }
+  }
   if (vl53Ok) {
-    lox.startRangeContinuous(VL53_PERIOD_MS);
     Serial.println("VL53L0X: ok (continuous mode)");
   } else {
-    Serial.println("VL53L0X: NOT found (SDA 21, SCL 4, 3V3). The cart will NOT move: ERROR state.");
+    Serial.println("VL53L0X: start-up FAILED (SDA 21, SCL 4, 3V3). The cart will NOT move: ERROR state.");
   }
 #else
   Serial.println("VL53L0X: disabled in config.h (front treated as clear)");
@@ -335,6 +367,10 @@ void loop() {
 
   if (NESMA_DEBUG && now - lastDebugMs >= DEBUG_PERIOD_MS) {
     lastDebugMs = now;
+    if (state == ST_ERROR) {
+      Serial.printf("[S2] ERROR reason: %s\n", !vl53Ok ? "VL53L0X does not start (check VIN 3V3, GND, SDA 21, SCL 4), trying again every 2 s"
+                                                       : "VL53L0X stopped giving readings (wire loose or power dip?)");
+    }
     Serial.printf("[S2] %-8s IR L=%2d C=%2d R=%2d seen %4lums ago | cm L=%3d R=%3d F=%3d | obs L%d R%d F%d hold%d | M,%d,%d\n",
                   STATE_NAME[state], irCount[0], irCount[1], irCount[2],
                   everSeen ? (unsigned long)(now - lastSeenMs) : 99999UL,
