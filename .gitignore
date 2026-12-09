@@ -14,3 +14,8 @@ secrets.h
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Dependencies / local files
+node_modules/
+*.apk
+firestore-debug.log

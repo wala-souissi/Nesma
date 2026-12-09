@@ -1,0 +1,187 @@
+rules_version = '2';
+
+// NESMA security rules.
+//
+//   users/{uid}     private profile: only its owner reads/writes it
+//   harvests/{id}   private harvest history: only the farmer who owns it
+//   labels/{id}     public labels: any signed-in user reads; only the
+//                   farmer creates her own, nobody edits them
+//   carts/{cartId}  cart registry: created by the admin in the console;
+//                   a farmer can only claim a free cart or release her own
+//
+// Tested with the emulator: see firebase/tests/rules.test.mjs.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() { return request.auth != null; }
+    function isUser(uid) { return signedIn() && request.auth.uid == uid; }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isFarmer() { return signedIn() && userDoc().role == 'farmer'; }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function phoneOk(v) { return v is string && v.matches('^\\+216 [0-9]{2} [0-9]{3} [0-9]{3}$'); }
+    function cartIdOk(v) { return v is string && v.matches('^NESMA-CART-[0-9]{4}$'); }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if isUser(uid);
+      allow create: if isUser(uid) && validNewUser(uid);
+      allow update: if isUser(uid) && (clockPing() || validProfileUpdate(uid));
+      allow delete: if false;
+    }
+
+    function validNewUser(uid) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['uid', 'role', 'email', 'firstName', 'lastName',
+                               'phoneNumber', 'address', 'createdAt', 'updatedAt',
+                               'selectedProducts', 'cartId', 'configurationUpdatedAt'])
+          && d.keys().hasAll(['uid', 'role', 'email', 'firstName', 'lastName',
+                              'phoneNumber', 'address', 'createdAt', 'updatedAt'])
+          && d.uid == uid
+          && d.role in ['farmer', 'buyer']
+          && d.email == request.auth.token.email
+          && d.createdAt == request.time
+          && d.updatedAt == request.time
+          && str(d.firstName, 0, 60) && str(d.lastName, 0, 60)
+          && str(d.address, 0, 160)
+          // Buyers give their phone at sign-up; farmers during onboarding.
+          && (d.phoneNumber == '' || phoneOk(d.phoneNumber))
+          // A new farmer has no products and no cart yet.
+          && (d.role == 'buyer'
+              || (d.selectedProducts == [] && d.cartId == null));
+    }
+
+    // Used to measure the server clock: only touches lastSeenAt.
+    function clockPing() {
+      return changed().hasOnly(['lastSeenAt'])
+          && request.resource.data.lastSeenAt == request.time;
+    }
+
+    function validProfileUpdate(uid) {
+      let d = request.resource.data;
+      return changed().hasOnly(['firstName', 'lastName', 'phoneNumber', 'address',
+                                'updatedAt', 'selectedProducts', 'cartId',
+                                'configurationUpdatedAt'])
+          && d.updatedAt == request.time
+          && str(d.firstName, 1, 60) && str(d.lastName, 1, 60)
+          && phoneOk(d.phoneNumber)
+          && str(d.address, 0, 160)
+          && (d.role == 'farmer' ? validFarmerConfig(uid) : buyerHasNoFarmerFields());
+    }
+
+    function validFarmerConfig(uid) {
+      let d = request.resource.data;
+      return str(d.address, 1, 160)
+          // Exactly three seasonal products (one per cart button).
+          && d.selectedProducts is list && d.selectedProducts.size() == 3
+          && str(d.selectedProducts[0], 1, 40)
+          && str(d.selectedProducts[1], 1, 40)
+          && str(d.selectedProducts[2], 1, 40)
+          && (!('configurationUpdatedAt' in changed())
+              || d.configurationUpdatedAt == request.time)
+          // A cart can be linked only if this same write claims it.
+          && cartIdOk(d.cartId)
+          && (!('cartId' in changed())
+              || getAfter(/databases/$(database)/documents/carts/$(d.cartId)).data.ownerId == uid);
+    }
+
+    function buyerHasNoFarmerFields() {
+      return !changed().hasAny(['selectedProducts', 'cartId', 'configurationUpdatedAt']);
+    }
+
+    // ---------- carts ----------
+    match /carts/{cartId} {
+      allow read: if signedIn();
+      allow create, delete: if false; // registered by the admin (console)
+      allow update: if isFarmer()
+          && changed().hasOnly(['ownerId', 'linkedAt'])
+          && request.resource.data.linkedAt == request.time
+          && (
+            // claim a free cart (ownerId null or not set yet in the console)
+            (resource.data.get('ownerId', null) == null
+               && request.resource.data.ownerId == request.auth.uid)
+            // or release my own cart
+            || (resource.data.get('ownerId', null) == request.auth.uid
+               && request.resource.data.ownerId == null)
+          );
+    }
+
+    // ---------- harvests (private history) ----------
+    match /harvests/{harvestId} {
+      allow read: if signedIn() && resource.data.farmerId == request.auth.uid;
+      allow create: if isFarmer() && validHarvest(harvestId);
+      // Re-sending the same session rewrites an identical record.
+      allow update: if signedIn()
+          && resource.data.farmerId == request.auth.uid
+          && changed().hasOnly(['createdAt'])
+          && request.resource.data.createdAt == request.time;
+      allow delete: if false;
+    }
+
+    function validHarvest(harvestId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['harvestId', 'farmerId', 'productName', 'quantity',
+                               'unit', 'harvestedAt', 'cartId', 'sessionId', 'createdAt'])
+          && d.keys().hasAll(['harvestId', 'farmerId', 'productName', 'quantity',
+                              'unit', 'harvestedAt', 'cartId', 'sessionId', 'createdAt'])
+          && d.harvestId == harvestId
+          && d.farmerId == request.auth.uid
+          && harvestId.matches('^' + request.auth.uid + '_.+')
+          && str(d.productName, 1, 40)
+          && d.quantity is number && d.quantity > 0 && d.quantity < 1000
+          && d.unit == 'kg'
+          && d.harvestedAt is timestamp
+          && d.harvestedAt < request.time + duration.value(1, 'h') // RTC drift
+          && d.cartId == userDoc().cartId
+          && str(d.sessionId, 1, 100)
+          && d.createdAt == request.time;
+    }
+
+    // ---------- labels (public) ----------
+    match /labels/{labelId} {
+      // Expired labels are excluded by the catalogue query (expiresAt > now)
+      // and deleted by their farmer's app (Spark plan: no TTL / functions).
+      allow read: if signedIn();
+      allow create: if isFarmer() && validLabel(labelId);
+      allow update: if false; // a published label is never modified
+      // Only the owner, and only once expired by SERVER time, so a phone
+      // with a wrong clock can never remove an active label.
+      allow delete: if signedIn()
+          && resource.data.farmerId == request.auth.uid
+          && resource.data.expiresAt <= request.time;
+    }
+
+    function validLabel(labelId) {
+      let d = request.resource.data;
+      let u = userDoc();
+      return d.keys().hasOnly(['labelId', 'farmerId', 'farmerName', 'farmerPhone',
+                               'farmerAddress', 'products', 'harvestedAt',
+                               'publishedAt', 'expiresAt', 'cartId', 'sessionId'])
+          && d.keys().hasAll(['labelId', 'farmerId', 'farmerName', 'farmerPhone',
+                              'farmerAddress', 'products', 'harvestedAt',
+                              'publishedAt', 'expiresAt', 'cartId', 'sessionId'])
+          // One label per session: the ID is derived from the session.
+          && labelId == request.auth.uid + '_' + d.sessionId
+          && d.labelId == labelId
+          && d.farmerId == request.auth.uid
+          // A farmer can only publish under her own identity and cart.
+          && d.farmerName == u.firstName + ' ' + u.lastName
+          && d.farmerPhone == u.phoneNumber
+          && d.farmerAddress == u.address
+          && d.cartId == u.cartId
+          && d.products is list && d.products.size() >= 1 && d.products.size() <= 10
+          && d.harvestedAt is timestamp && d.harvestedAt <= request.time + duration.value(1, 'h')
+          // Server time decides publication and the exact 7-day validity.
+          && d.publishedAt == request.time
+          && d.expiresAt is timestamp
+          && d.expiresAt > request.time + duration.value(7, 'd') - duration.value(10, 'm')
+          && d.expiresAt < request.time + duration.value(7, 'd') + duration.value(10, 'm');
+    }
+  }
+}

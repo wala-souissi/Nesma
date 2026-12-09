@@ -1,0 +1,225 @@
+// ---------------------------------------------------------------------
+// Buttons and harvest logic.
+//
+//  TOMATO / PEPPER / ONION  choose the vegetable. The previous vegetable's
+//                           weight is BANKED, the new one starts at 0.00 kg.
+//  TARE (vegetable active)  bank the shown weight, the display restarts at 0,
+//                           the same vegetable stays selected.
+//  TARE (nothing selected)  re-zero the EMPTY scale (see IDLE_TARE_REZERO).
+//  FINISH (vegetable active)  bank + save every banked vegetable on the SD
+//                           card (one row each, sent to the phone as a "load"),
+//                           back to "Select Veg:".
+//  FINISH (nothing selected, something saved)  close the session: summary
+//                           on the SD card, sent to the phone ("finish"),
+//                           new session id.
+//
+// Every action that reads the weight waits (up to STABLE_WAIT_MS) for a
+// settled reading, without blocking the loop.
+// ---------------------------------------------------------------------
+
+void makeSessionId() {
+  snprintf(sessionId, sizeof(sessionId), "%s-%06lu", CART_NUMBER, (unsigned long)sessionNum);
+  strlcpy(openSess.id, sessionId, sizeof(openSess.id));
+  openSess.used = true;
+}
+
+void harvestBegin() {
+  memset(&openSess, 0, sizeof(openSess));
+  memset(pend, 0, sizeof(pend));
+  sessionNum = prefs.getUInt("sess", 1);
+  if (sessionNum == 0) sessionNum = 1;
+  makeSessionId();
+  String w = prefs.getString("worker", "-");
+  strlcpy(workerName, w.c_str(), sizeof(workerName));
+  Serial.printf("Session %s, worker \"%s\"\n", sessionId, workerName);
+}
+
+// ---------------- pending (closed, not yet acknowledged) sessions ----------------
+
+SessionRec* allocPending() {
+  for (int i = 0; i < MAX_PENDING; i++) if (!pend[i].used) return &pend[i];
+  Serial.println("Pending list full: the oldest session is only on the SD card now");
+  for (int i = 1; i < MAX_PENDING; i++) pend[i - 1] = pend[i];
+  memset(&pend[MAX_PENDING - 1], 0, sizeof(SessionRec));
+  return &pend[MAX_PENDING - 1];
+}
+
+SessionRec* findSession(const char* id) {
+  if (strcmp(openSess.id, id) == 0) return &openSess;
+  for (int i = 0; i < MAX_PENDING; i++) if (pend[i].used && strcmp(pend[i].id, id) == 0) return &pend[i];
+  return nullptr;
+}
+
+int pendingCount() {
+  int n = 0;
+  for (int i = 0; i < MAX_PENDING; i++) if (pend[i].used) n++;
+  return n;
+}
+
+// The phone has the session in the cloud: forget it (sent=1 on the SD card).
+void acknowledgeSession(const char* id) {
+  for (int i = 0; i < MAX_PENDING; i++) {
+    if (pend[i].used && strcmp(pend[i].id, id) == 0) {
+      for (int j = i + 1; j < MAX_PENDING; j++) pend[j - 1] = pend[j];
+      memset(&pend[MAX_PENDING - 1], 0, sizeof(SessionRec));
+      break;
+    }
+  }
+  sessionsMarkSent(id);
+}
+
+// ---------------- saving ----------------
+
+// One vegetable saved: SD row + phone message.
+void addLoad(uint8_t veg, uint32_t grams) {
+  if (grams == 0) return;
+  uint32_t ts = unixUtcNow();
+  sessLoads++;                                    // seq of this load
+  sessG[veg] += grams;
+  if (openSess.nLoads < MAX_LOADS) openSess.loads[openSess.nLoads++] = {veg, grams, ts};
+  else Serial.println("Warning: more loads than MAX_LOADS in RAM (all are on the SD card)");
+  writeHarvestRow(veg, grams, ts);
+  bleOnLoad(sessionId, sessLoads, veg, grams, ts);
+}
+
+void bankCurrent() {
+  if (vegIdx >= 0) bankG[vegIdx] += netGrams();
+}
+
+void resetOpenSession() {
+  memset(&openSess, 0, sizeof(openSess));
+  sessLoads = 0;
+  for (int i = 0; i < 3; i++) { sessG[i] = 0; bankG[i] = 0; }
+}
+
+// ---------------- the three actions ----------------
+
+void doVegetable(int v) {
+  if (vegIdx >= 0) bankCurrent();                 // keep what the previous vegetable got
+  vegIdx = v;
+  weightRebase();                                 // its weight starts again at 0.00 kg
+  DBG("Vegetable: %s\n", VEG_NAME[v]);
+}
+
+void doTare() {
+  bankCurrent();
+  DBG("TARE: %s banked = %lu g\n", VEG_NAME[vegIdx], (unsigned long)bankG[vegIdx]);
+  weightRebase();
+}
+
+void closeSession() {
+  uint32_t total = sessG[0] + sessG[1] + sessG[2];
+  uint32_t ts = unixUtcNow();
+  writeSessionRow(ts, total);
+
+  SessionRec* p = allocPending();                 // kept until the phone acknowledges it
+  *p = openSess;
+  p->used = true;
+  p->closedTs = ts;
+  bool toPhone = bleOnFinish(p, sessLoads);
+
+  Serial.printf("HARVEST CLOSED: %s total %lu g (T %lu, P %lu, O %lu) %s\n", sessionId, (unsigned long)total,
+                (unsigned long)sessG[0], (unsigned long)sessG[1], (unsigned long)sessG[2],
+                toPhone ? "-> sent to the phone" : "-> pending (phone not connected)");
+
+  sessionNum++;                                   // never reused (saved after the row is on the SD card)
+  prefs.putUInt("sess", sessionNum);
+  resetOpenSession();
+  makeSessionId();
+
+  char l2[20];
+  snprintf(l2, sizeof(l2), "Total: %.2f kg", total / 1000.0);
+  showMessage(toPhone ? "Harvest sent" : "Harvest saved", l2, HARVEST_MSG_MS, true);
+}
+
+void doFinish() {
+  if (vegIdx >= 0) {
+    bankCurrent();
+    uint32_t saved = 0;
+    int nSaved = 0, lastVeg = 0;
+    for (int v = 0; v < 3; v++) {
+      if (bankG[v] == 0) continue;
+      addLoad(v, bankG[v]);
+      saved += bankG[v];
+      bankG[v] = 0;
+      nSaved++;
+      lastVeg = v;
+    }
+    vegIdx = -1;
+    weightRebase();                               // deep tare: counters cleared, next vegetable starts at 0
+    if (nSaved == 0) {
+      Serial.println("FINISH: nothing to save (0 g)");
+      showMessage("Nothing to save", "Weight: 0.00 kg", SHORT_MSG_MS, false);
+    } else if (SAVED_MSG_MS > 0) {
+      char l1[20], l2[20];
+      if (nSaved == 1) snprintf(l1, sizeof(l1), "Saved %s", VEG_NAME[lastVeg]);
+      else snprintf(l1, sizeof(l1), "Saved %d items", nSaved);
+      snprintf(l2, sizeof(l2), "Weight: %.2f kg", saved / 1000.0);
+      showMessage(l1, l2, SAVED_MSG_MS, false);
+    }
+  } else if (sessLoads > 0) {
+    closeSession();
+  } else {
+    Serial.println("FINISH: nothing saved in this session");
+    showMessage("Nothing to send", "pick a vegetable", SHORT_MSG_MS, false);
+  }
+}
+
+// ---------------- jobs waiting for a settled weight ----------------
+
+void startJob(uint8_t kind, int arg) {
+  job = kind;
+  jobArg = arg;
+  jobStart = millis();
+}
+
+void jobLoop() {
+  if (job == JOB_NONE) return;
+  if (!weightStable() && millis() - jobStart < STABLE_WAIT_MS) return;
+  if (!weightStable()) Serial.println("Warning: weight not settled, using the displayed value");
+  uint8_t kind = job;
+  job = JOB_NONE;
+  if (kind == JOB_VEG) doVegetable(jobArg);
+  else if (kind == JOB_TARE) doTare();
+  else if (kind == JOB_FINISH) doFinish();
+}
+
+// ---------------- buttons ----------------
+
+void onButton(int i) {
+  if (msgActive && msgFinal) {                    // end-of-harvest screen: any button dismisses it
+    clearMessage();
+    if (i == B_FINISH || i == B_TARE) return;     // do not act on that press
+  }
+  if (job != JOB_NONE || scaleBusy()) { DBG("Busy: button %d ignored\n", i); return; }
+#if !DEMO_SIMULATED_WEIGHT
+  // The zero of the empty scale (TARE, nothing selected) is needed BEFORE calibrating.
+  bool isZero = (i == B_TARE && vegIdx < 0);
+  if (nPts == 0 && !isZero) { Serial.println("Not calibrated: zero the empty cart (TARE), then send c<grams>"); return; }
+#endif
+  if (i <= B_ONION) {
+    if (vegIdx == i) return;                      // same vegetable: ignore
+    startJob(JOB_VEG, i);
+  } else if (i == B_TARE) {
+    if (vegIdx >= 0) startJob(JOB_TARE, 0);
+    else {
+#if IDLE_TARE_REZERO
+      startHardwareZero();
+#endif
+    }
+  } else if (i == B_FINISH) {
+    startJob(JOB_FINISH, 0);
+  }
+}
+
+void checkButtons() {                             // debounced, one action per press
+  uint32_t now = millis();
+  for (int i = 0; i < N_BUTTONS; i++) {
+    bool raw = (digitalRead(BTN_PINS[i]) == LOW);
+    if (raw != btnRaw[i]) { btnRaw[i] = raw; btnChange[i] = now; }
+    if (now - btnChange[i] >= DEBOUNCE_MS && raw != btnStable[i]) {
+      btnStable[i] = raw;
+      if (raw) onButton(i);                       // only on the press, not on the release
+    }
+  }
+}

@@ -16,17 +16,27 @@ buyers can see and use to call the producer directly.
 1. The worker wears a coded IR tag. The cart follows her and stops safely.
 2. She picks a vegetable button; each load is weighed once and added to a total.
 3. FINISH closes the session and saves it to the microSD card.
-4. When Wi-Fi is available, the session is sent as JSON to the app, which builds
-   the harvest label (quantity, date, location, producer contact).
+4. The cart sends the session to the phone app over Bluetooth Low Energy (it is
+   kept on the card until the app confirms, so nothing is lost out of range).
+   The app builds the harvest label (worker name, vegetables, weights, total,
+   date) and publishes it for buyers, who can call the producer directly.
 
 Two ESP32 boards keep motion and safety separate from weighing, storage and
-Wi-Fi, so a network or SD problem can never delay a motor stop.
+Bluetooth, so a phone or SD problem can never delay a motor stop.
 
 ## Repository layout
 | Path | Content |
 |------|---------|
-| `app/` | Worker/cooperative and buyer app (not started) |
+| `app/` | Flutter app (Arabic, Tunisian): farmer and buyer spaces, Firebase, Bluetooth link to the cart |
+| `firmware/esp32_1_cart/` | ESP32 #1: weighing, buttons, LCD, RTC, SD, Bluetooth, motor driver |
+| `firmware/esp32_2_follow/` | ESP32 #2: IR tag following, obstacle sensors |
+| `firmware/PROTOCOL.md`, `firmware/README.md` | UART and Bluetooth protocols; libraries, upload and test steps |
 | `docs/report/` | Phase 1 technical report (PDF) |
 | `docs/hardware/` | Wiring diagrams |
 | `docs/media/` | 3D simulation video |
 | `docs/handoff.md` | Full project context, pinout, roadmap |
+
+## Running the app
+`app/google-services.json` and `app/lib/firebase_options.dart` (the Firebase
+client configuration) are not committed. Create them for your own Firebase
+project with `flutterfire configure`, then see `app/README.md`.
