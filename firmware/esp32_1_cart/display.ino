@@ -26,18 +26,23 @@ void showMessage(const char* l1, const char* l2, uint32_t ms, bool isFinal) {
 
 void clearMessage() { msgActive = false; msgFinal = false; finalNext = -1; ackWaiting = false; }
 
-// After "Harvest sent": "Final Tomato", "Final Pepper"..., "Final total", then
+// After FINISH: "Tomato completed", "Pepper completed"..., "Sent to app" + total, then
 // "Label published" if the phone already confirmed. Returns false when there is nothing left.
 bool nextFinalScreen() {
   if (finalNext < 0) return false;
   while (finalNext < 3 && finalG[finalNext] == 0) finalNext++;
   if (finalNext <= 3) {
     char l1[20], l2[20];
-    if (finalNext == 3) strlcpy(l1, "Final total", sizeof(l1));
-    else snprintf(l1, sizeof(l1), "Final %s", VEG_NAME[finalNext]);
-    weightText(l2, sizeof(l2), finalG[finalNext]);
+    bool last = (finalNext == 3);
+    if (last) {
+      strlcpy(l1, finalSent ? "Sent to app" : "Saved, no phone", sizeof(l1));
+      snprintf(l2, sizeof(l2), "Total: %.2f kg", finalG[3] / 1000.0);
+    } else {                                     // long names: "Strawberry done"
+      snprintf(l1, sizeof(l1), "%s %s", finalName[finalNext], strlen(finalName[finalNext]) <= 6 ? "completed" : "done");
+      weightText(l2, sizeof(l2), finalG[finalNext]);
+    }
     finalNext++;
-    showMessage(l1, l2, FINAL_ITEM_MS, true);
+    showMessage(l1, l2, last ? HARVEST_MSG_MS : FINAL_ITEM_MS, true);
     return true;
   }
   finalNext = -1;
@@ -62,12 +67,12 @@ void drawScreen() {
   msgActive = false;
 
   char l1[20], l2[20];
-  if (!hxEverOk && millis() > 3000) {            // the HX711 never answered
+  if ((!hxEverOk && millis() > 3000) ||          // the HX711 never answered, or stopped
+      (hxEverOk && millis() - rawPushAt > HX_LOST_MS)) {
     lcdLine(0, "HX711 ERROR");
     lcdLine(1, "check wiring");
     return;
   }
-#if !DEMO_SIMULATED_WEIGHT
   if (nPts == 0) {                               // numbers would be meaningless
     lcdLine(0, "NOT CALIBRATED");
     lcdLine(1, "send c<grams>");
@@ -78,20 +83,18 @@ void drawScreen() {
     lcdLine(1, "");
     return;
   }
-#else
-  if (!zeroReady) {                              // measuring the empty cart at power-up
-    lcdLine(0, "Starting...");
-    lcdLine(1, "keep cart empty");
-    return;
-  }
-#endif
   weightText(l2, sizeof(l2), netGrams());
   if (colKind == COL_ZERO || job == JOB_TARE) {
     lcdLine(0, "Taring...");
     lcdLine(1, l2);
     return;
   }
-  const char* title = (vegIdx < 0) ? "Select Veg:" : VEG_NAME[vegIdx];
+  if (job != JOB_NONE) {
+    lcdLine(0, "Measuring...");
+    lcdLine(1, l2);
+    return;
+  }
+  const char* title = (vegIdx < 0) ? "Select Veg:" : vegName(vegIdx);
 #if LCD_SHOW_BLE_MARK && ENABLE_BLE
   snprintf(l1, sizeof(l1), "%-15s%c", title, bleSubscribed ? '*' : ' ');
 #else
@@ -104,7 +107,7 @@ void drawScreen() {
 // One status line per second on the USB serial.
 void debugLine() {
   DBG("[cart] veg=%s net=%lu g total=%.0f g spread=%.1f stable=%d | bank T/P/O=%lu/%lu/%lu | session %s loads=%d | sd=%d rtc=%d ble=%d | drive %d,%d\n",
-      vegIdx < 0 ? "-" : VEG_NAME[vegIdx], (unsigned long)netGrams(), wd, lastSpread, (int)weightStable(),
+      vegIdx < 0 ? "-" : vegName(vegIdx), (unsigned long)netGrams(), wd, lastSpread, (int)weightStable(),
       (unsigned long)bankG[0], (unsigned long)bankG[1], (unsigned long)bankG[2],
       sessionId, sessLoads, (int)sdOk, (int)rtcRunning,
 #if ENABLE_BLE

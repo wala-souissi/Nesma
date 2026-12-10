@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include "config.h"
 #include "types.h"
+#include "products.h"
 #if ENABLE_BLE
   #include <NimBLEDevice.h>
   #include <ArduinoJson.h>
@@ -57,25 +58,24 @@ float    wd = 0;                       // settled total weight on the cart (g)
 float    startW = 0;                   // total weight when the current counting started
 float    lastTotal = 0, lastSpread = 0;
 bool     windowStable = false;
+float    lastNet = 0;
 uint32_t unstableSince = 0, lastForce = 0;
 uint8_t  colKind = COL_NONE;           // running zero / calibration measurement
 int      colGot = 0, colTarget = 0;
-int64_t  colSum = 0;
+long     colBuf[64];
+int      colTry = 0;
+float    lockW = 0;
+int      lockN = 0;
+int      changeN = 0;
+int64_t  rawSum = 0;
+int      rawN = 0;
+uint32_t rawPushAt = 0;
 uint32_t colStart = 0;
 float    colMass = 0;
-// demo mode (DEMO_SIMULATED_WEIGHT): presence detection + generated weight
-float    simBase = 0;                  // raw counts that mean "nothing new on the cart"
-int      simDir = 0;                   // load cell direction, learned at the first item (0 = not yet)
-bool     zeroReady = false;
-bool     simCapture = false;           // take the next settled reading as simBase
-bool     simLoaded = false;            // an item is being weighed
-uint32_t simSince = 0, simStepAt = 0;
-float    simPrevTarget = 0;
-float    simItemD = 0;                 // counts of the item(s) being weighed
-float    simGoal = 0;                  // weight (g) the display is heading to
-float    simDelta = 0;                 // change from simBase (counts)
-
 // ---------------- harvest ----------------
+char     btnName[3][24] = {"", "", ""};
+char     btnNext[3][24] = {"", "", ""};
+bool     namesWaiting = false;
 int      vegIdx = -1;                  // -1 = "Select Veg:"
 uint32_t bankG[3] = {0, 0, 0};         // banked weight not saved yet
 uint32_t sessG[3] = {0, 0, 0};         // weight saved in this session
@@ -92,6 +92,7 @@ uint32_t jobStart = 0;
 // buttons
 bool     btnRaw[N_BUTTONS], btnStable[N_BUTTONS];
 uint32_t btnChange[N_BUTTONS];
+int      btnQueued = -1;               // pressed while the cart was busy
 
 // ---------------- LCD ----------------
 char     lcdShown[2][17] = {"", ""};
@@ -99,7 +100,9 @@ char     msg0[17] = "", msg1[17] = "";
 bool     msgActive = false, msgFinal = false;
 uint32_t msgUntil = 0;
 uint32_t finalG[4] = {0, 0, 0, 0};     // end of harvest: Tomato, Pepper, Onion, total
+char     finalName[3][12] = {"", "", ""};
 int      finalNext = -1;               // next final screen (-1 = none)
+bool     finalSent = false;            // the harvest went to the phone
 bool     ackWaiting = false;           // show "Label published" after the final screens
 uint32_t lastLcd = 0, lastDebug = 0;
 
@@ -133,9 +136,6 @@ void setup() {
   delay(100);   // only here, once: let the USB serial come up
   Serial.println();
   Serial.println("=== NESMA cart - ESP32 #1 (firmware " FW_VERSION ") ===");
-#if DEMO_SIMULATED_WEIGHT
-  Serial.println("*** DEMO: the weight numbers are SIMULATED (the load cell only detects an item) ***");
-#endif
 
   // 1. buttons
   for (int i = 0; i < N_BUTTONS; i++) {
@@ -177,10 +177,11 @@ void setup() {
 
 void loop() {
   driveLoop();      // UART drive commands, fail-safe, motor ramp
-  scaleLoop();      // HX711 samples / simulation
+  scaleLoop();      // HX711 samples
   checkButtons();   // debounced, one action per press
   jobLoop();        // actions waiting for a stable weight
   serialLoop();     // USB serial commands
+  namesLoop();
   bleLoop();        // Bluetooth send queue + messages from the phone
   storageLoop();    // SD card retry after an error
 

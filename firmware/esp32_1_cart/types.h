@@ -8,9 +8,10 @@ struct CalPt { float d; float g; };
 
 // One saved load (one vegetable, FINISH pressed with that vegetable banked).
 struct LoadRec {
-  uint8_t  veg;      // 0 Tomato, 1 Pepper, 2 Onion
+  uint8_t  veg;      // button 0, 1, 2
   uint32_t grams;
   uint32_t ts;       // unix UTC, 0 = clock not set
+  int8_t   product;
 };
 
 // A closed session waiting for the phone's acknowledgement (or the open session).

@@ -71,7 +71,7 @@ match the proposal (see "Mapping" below).
 ```json
 {"type":"load","session":"0142-000012","seq":1,"product":0,"name":"طماطم","kg":1.700,"ts":1765190000}
 ```
-`product` = button 0 Tomato, 1 Pepper, 2 Onion. `name` = the product name the phone sent in `config` (omitted before the first config; the app then uses the farmer's product for that button). `ts` = unix UTC seconds, omitted if the clock is not set. A `"sim":true` field is added when `DEMO_SIMULATED_WEIGHT` is 1 (the app ignores it).
+`product` = button 0 Tomato, 1 Pepper, 2 Onion. `name` = the product name the phone sent in `config` (omitted before the first config; the app then uses the farmer's product for that button). `ts` = unix UTC seconds, omitted if the clock is not set.
 
 **finish**: the harvest is closed (same FINISH press, right after its `load` messages)
 ```json
@@ -134,4 +134,4 @@ time,session,worker,item,grams,source
 time,session,worker,tomato_g,pepper_g,onion_g,total_g,sent
 2026-12-10 09:40:12,0142-000012,Amira,1700,800,0,2500,0
 ```
-`time` is local time from the DS1307 (or `no-RTC`). `source` is `MEASURED`, or `SIMULATED` in demo builds. `sent` becomes `1` when the phone acknowledges the session.
+`time` is local time from the DS1307 (or `no-RTC`). `source` is `MEASURED`. `sent` becomes `1` when the phone acknowledges the session.

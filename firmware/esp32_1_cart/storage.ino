@@ -151,8 +151,8 @@ bool csvAppend(const char* path, const char* header, const char* line) {
 void writeHarvestRow(uint8_t veg, uint32_t grams, uint32_t ts) {
   char tbuf[24], line[160];
   formatLocalTime(ts, tbuf, sizeof(tbuf));
-  snprintf(line, sizeof(line), "%s,%s,%s,%s,%lu,%s", tbuf, sessionId, workerName, VEG_NAME[veg],
-           (unsigned long)grams, DEMO_SIMULATED_WEIGHT ? "SIMULATED" : "MEASURED");
+  snprintf(line, sizeof(line), "%s,%s,%s,%s,%lu,%s", tbuf, sessionId, workerName, vegName(veg),
+           (unsigned long)grams, "MEASURED");
   if (!csvAppend(HARVEST_CSV, "time,session,worker,item,grams,source", line)) {
     Serial.println("SD: harvest row NOT saved");
   } else {
@@ -246,13 +246,14 @@ void sessionsMarkSent(const char* id) {
 // nothing can be restored (RAM is lost at a reset).
 
 static int vegFromName(const char* s) {
+  for (int i = 0; i < 3; i++) if (strcmp(s, vegName(i)) == 0) return i;
   for (int i = 0; i < 3; i++) if (strcmp(s, VEG_NAME[i]) == 0) return i;
-  return -1;
+  return productFromLcd(s) >= 0 ? 0 : -1;
 }
 
-static void addLoadTo(SessionRec* s, int veg, uint32_t g, uint32_t ts) {
+static void addLoadTo(SessionRec* s, int veg, uint32_t g, uint32_t ts, int8_t product) {
   if (s->nLoads < MAX_LOADS) {
-    s->loads[s->nLoads++] = {(uint8_t)veg, g, ts};
+    s->loads[s->nLoads++] = {(uint8_t)veg, g, ts, product};
   }
   if (ts) s->closedTs = ts;
 }
@@ -300,17 +301,18 @@ void restoreFromSd() {
       int n = splitFields(line, f, 10);
       if (n < 6 || strcmp(f[0], "time") == 0) continue;
       int veg = vegFromName(f[3]);
+      int8_t product = (int8_t)productFromLcd(f[3]);
       uint32_t g = strtoul(f[4], nullptr, 10);
       if (veg < 0 || g == 0) continue;
       uint32_t ts = parseLocalTime(f[0]);
       if (strcmp(f[1], sessionId) == 0) {
         sessLoads++;
         sessG[veg] += g;
-        addLoadTo(&openSess, veg, g, ts);
+        addLoadTo(&openSess, veg, g, ts, product);
         continue;
       }
       for (int i = 0; i < nIds; i++) {
-        if (strcmp(f[1], pend[i].id) == 0) { addLoadTo(&pend[i], veg, g, ts); break; }
+        if (strcmp(f[1], pend[i].id) == 0) { addLoadTo(&pend[i], veg, g, ts, product); break; }
       }
     }
     hf.close();

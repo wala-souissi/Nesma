@@ -8,9 +8,9 @@
   SoftWire frontBus(PIN_SDA, PIN_SCL);
 #endif
 
-enum State : uint8_t { ST_SEARCH, ST_FOLLOW, ST_HOLD, ST_OBSTACLE, ST_ERROR, ST_WAIT, ST_PATH, ST_DONE };
-const char* const STATE_NAME[] = {"SEARCH", "FOLLOW", "HOLD", "OBSTACLE", "ERROR", "WAIT", "PATH", "DONE"};
-State state = FIXED_PATH ? ST_WAIT : ST_SEARCH;
+enum State : uint8_t { ST_SEARCH, ST_FOLLOW, ST_HOLD, ST_OBSTACLE, ST_ERROR, ST_PAUSE };
+const char* const STATE_NAME[] = {"SEARCH", "FOLLOW", "HOLD", "OBSTACLE", "ERROR", "PAUSE"};
+State state = ST_SEARCH;
 
 volatile uint32_t irEdges[3] = {0, 0, 0};
 volatile uint32_t irLastUs[3] = {0, 0, 0};
@@ -20,6 +20,7 @@ float    irSmooth[3] = {0, 0, 0};
 uint32_t irWindowAt = 0;
 uint32_t lastSeenMs = 0;
 bool     everSeen = false;
+int      seenStreak = 0;
 float    lastErr = 0;
 
 void IRAM_ATTR irIsr(int i) {
@@ -55,8 +56,7 @@ uint32_t lastFrontMs = 0;
 
 bool     obsL = false, obsR = false, obsF = false, holdLatched = false;
 int      cmdL = 0, cmdR = 0;
-bool     pathActive = false, pathFinished = false, pathArmed = true;
-uint32_t pathStartAt = AUTO_START_MS, pathMs = 0, pathTick = 0;
+bool     paused = false;
 bool     startRaw = false, startStable = false;
 uint32_t startChange = 0;
 uint32_t lastLoopMs = 0, lastCmdMs = 0, lastDebugMs = 0;
@@ -80,7 +80,8 @@ void irService(uint32_t now) {
     irSmooth[i] = 0.6f * irCount[i] + 0.4f * irSmooth[i];
     if (irCount[i] >= IR_MIN_EDGES) good = true;
   }
-  if (good) { lastSeenMs = now; everSeen = true; }
+  seenStreak = good ? seenStreak + 1 : 0;
+  if (seenStreak >= IR_SEEN_WINDOWS || (good && state == ST_FOLLOW)) { lastSeenMs = now; everSeen = true; }
 }
 
 float steeringError() {
@@ -200,9 +201,7 @@ void setRgb(bool r, bool g, bool b) {
 void updateLeds(uint32_t now) {
   switch (state) {
     case ST_SEARCH:   setRgb(false, false, true); break;
-    case ST_WAIT:     setRgb(false, false, (now / 250) % 2); break;
-    case ST_PATH:     setRgb(false, true, false); break;
-    case ST_DONE:     setRgb(false, false, true); break;
+    case ST_PAUSE:    setRgb(false, false, (now / 250) % 2); break;
     case ST_FOLLOW:   setRgb(false, true, false); break;
     case ST_HOLD:     setRgb(true, true, false); break;
     case ST_OBSTACLE: setRgb(true, false, false); break;
@@ -217,51 +216,11 @@ void startButton(uint32_t now) {
   if (now - startChange < 40 || raw == startStable) return;
   startStable = raw;
   if (!raw) return;
-  if (pathActive) {
-    pathActive = false;
-    pathFinished = true;
-    Serial.println("[S2] path stopped by the button");
-  } else {
-    pathArmed = true;
-    pathFinished = false;
-    pathStartAt = now + BUTTON_WAIT_MS;
-    Serial.println("[S2] path starts in 3 s");
-  }
-}
-
-State pathState(uint32_t now) {
-  if (pathArmed && (int32_t)(now - pathStartAt) >= 0) {
-    pathArmed = false;
-    pathActive = true;
-    pathMs = 0;
-  }
-  if (distFront <= FRONT_STOP_CM) holdLatched = true;
-  else if (distFront >= FRONT_GO_CM) holdLatched = false;
-  if (pathActive && pathMs >= PATH_TIME_MS) {
-    pathActive = false;
-    pathFinished = true;
-  }
-  if (!pathActive) return pathFinished ? ST_DONE : ST_WAIT;
-  return holdLatched ? ST_HOLD : ST_PATH;
-}
-
-void pathDrive() {
-  uint32_t end = 0;
-  int turn = 0;
-  for (int i = 0; i < PATH_STEPS; i++) {
-    end += PATH_TIME_MS * PATH[i].percent / 100;
-    turn = PATH[i].turn;
-    if (pathMs < end) break;
-  }
-  cmdL = constrain(PATH_SPEED + PATH_TRIM + turn, 0, SPEED_MAX);
-  cmdR = constrain(PATH_SPEED - PATH_TRIM - turn, 0, SPEED_MAX);
+  paused = !paused;
+  Serial.println(paused ? "[S2] paused (BOOT = start again)" : "[S2] started again");
 }
 
 void decide(uint32_t now) {
-  uint32_t dt = now - pathTick;
-  pathTick = now;
-  if (state == ST_PATH) pathMs += dt;
-
   bool sensorError = false;
 #if USE_VL53L0X
   if (!vl53Ok || now - lastFrontMs > FRONT_TIMEOUT_MS) sensorError = true;
@@ -279,10 +238,10 @@ void decide(uint32_t now) {
     state = ST_ERROR;
   } else if (obstacle) {
     state = ST_OBSTACLE;
-  } else if (FIXED_PATH) {
-    state = pathState(now);
+  } else if (paused || now < START_DELAY_MS) {
+    state = ST_PAUSE;
   } else {
-    if (state == ST_ERROR || state == ST_OBSTACLE) state = ST_SEARCH;
+    if (state == ST_ERROR || state == ST_OBSTACLE || state == ST_PAUSE) state = ST_SEARCH;
     bool tagRecent = everSeen && (now - lastSeenMs) < IR_SEEN_HOLD_MS;
     if (state == ST_SEARCH) {
       if (tagRecent) state = ST_FOLLOW;
@@ -299,7 +258,6 @@ void decide(uint32_t now) {
   }
 
   cmdL = cmdR = 0;
-  if (state == ST_PATH) pathDrive();
   if (state == ST_FOLLOW) {
     int base = SPEED_BASE;
     if (distFront < SLOW_ZONE_CM) {
@@ -329,7 +287,7 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   Serial.println();
-  Serial.println("=== NESMA cart - ESP32 #2 (follow + obstacles) ===");
+  Serial.println("=== NESMA cart - ESP32 #2 (IR FOLLOW) ===");
 
   pinMode(PIN_LED_STOP, OUTPUT); digitalWrite(PIN_LED_STOP, LOW);
   pinMode(PIN_RGB_R, OUTPUT); pinMode(PIN_RGB_G, OUTPUT); pinMode(PIN_RGB_B, OUTPUT);
@@ -368,13 +326,8 @@ void setup() {
 
   Serial2.begin(115200, SERIAL_8N1, -1, PIN_UART_TX);
   Serial.println("UART: TX2 on GPIO 17 -> GPIO 34 of ESP32 #1");
-#if FIXED_PATH
   pinMode(PIN_START, INPUT_PULLUP);
-  pathStartAt = millis() + AUTO_START_MS;
-  Serial.println("Mode: FIXED PATH, starts in 8 s. BOOT button = start again / stop");
-#else
-  Serial.println("State: SEARCH (waiting for the IR tag)");
-#endif
+  Serial.println("Mode: IR FOLLOW, waiting for the IR tag. BOOT button = pause / start again");
 }
 
 void loop() {
@@ -385,9 +338,7 @@ void loop() {
 
   if (now - lastLoopMs >= LOOP_PERIOD_MS) {
     lastLoopMs = now;
-#if FIXED_PATH
     startButton(now);
-#endif
     decide(now);
     updateLeds(now);
   }
@@ -403,9 +354,9 @@ void loop() {
       Serial.printf("[S2] ERROR reason: %s\n", !vl53Ok ? "VL53L0X does not start (check VIN 3V3, GND, SDA 21, SCL 4), trying again every 2 s"
                                                        : "VL53L0X stopped giving readings (wire loose or power dip?)");
     }
-    Serial.printf("[S2] %-8s IR L=%2d C=%2d R=%2d seen %4lums ago | cm L=%3d R=%3d F=%3d | obs L%d R%d F%d hold%d | path %lu/%lu ms | M,%d,%d\n",
+    Serial.printf("[S2] %-8s IR L=%2d C=%2d R=%2d seen %4lums ago | cm L=%3d R=%3d F=%3d | obs L%d R%d F%d hold%d | M,%d,%d\n",
                   STATE_NAME[state], irCount[0], irCount[1], irCount[2],
                   everSeen ? (unsigned long)(now - lastSeenMs) : 99999UL,
-                  distSide[0], distSide[1], distFront, (int)obsL, (int)obsR, (int)obsF, (int)holdLatched, (unsigned long)pathMs, (unsigned long)PATH_TIME_MS, cmdL, cmdR);
+                  distSide[0], distSide[1], distFront, (int)obsL, (int)obsR, (int)obsF, (int)holdLatched, cmdL, cmdR);
   }
 }

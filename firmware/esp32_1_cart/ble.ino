@@ -18,8 +18,6 @@
 
 #if ENABLE_BLE
 
-static String bleProducts[3];              // names received from the app (UTF-8)
-
 class BleServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* server, NimBLEConnInfo& info) override {
     Serial.println("BLE: phone connected");
@@ -61,7 +59,6 @@ static BleTxCallbacks bleTxCb;
 static BleRxCallbacks bleRxCb;
 
 void bleBegin() {
-  for (int i = 0; i < 3; i++) bleProducts[i] = prefs.getString((String("p") + i).c_str(), "");
   bleRxQueue = xQueueCreate(8, sizeof(RxMsg));
 
   if (!NimBLEDevice::init(CART_ID)) {
@@ -115,18 +112,16 @@ static String msgHello() {
   return finishJson(d);
 }
 
-static String msgLoad(const char* id, int seq, uint8_t veg, uint32_t grams, uint32_t ts) {
+static String msgLoad(const char* id, int seq, uint8_t veg, uint32_t grams, uint32_t ts, int8_t product) {
   JsonDocument d;
   d["type"] = "load";
   d["session"] = id;
   d["seq"] = seq;
   d["product"] = veg;
-  if (bleProducts[veg].length() > 0) d["name"] = bleProducts[veg];
+  if (product >= 0) d["name"] = PRODUCTS[product].app;
+  else if (btnName[veg][0]) d["name"] = btnName[veg];
   d["kg"] = serialized(kgText(grams));
   if (ts >= MIN_VALID_UNIX) d["ts"] = ts;
-#if DEMO_SIMULATED_WEIGHT
-  d["sim"] = true;                                        // ignored by the app; marks simulated data
-#endif
   return finishJson(d);
 }
 
@@ -159,13 +154,13 @@ static void bleEnqueue(const String& s) {
 
 // All loads of a session, then (for a closed session) its finish.
 static void enqueueSession(const SessionRec& s, bool closed) {
-  for (int i = 0; i < s.nLoads; i++) bleEnqueue(msgLoad(s.id, i + 1, s.loads[i].veg, s.loads[i].grams, s.loads[i].ts));
+  for (int i = 0; i < s.nLoads; i++) bleEnqueue(msgLoad(s.id, i + 1, s.loads[i].veg, s.loads[i].grams, s.loads[i].ts, s.loads[i].product));
   if (closed) bleEnqueue(msgFinish(s.id, s.nLoads, s.closedTs));
 }
 
 void bleOnLoad(const char* id, int seq, uint8_t veg, uint32_t grams, uint32_t ts) {
   if (!bleSubscribed) return;                              // it is on the SD card / in RAM: replayed later
-  bleEnqueue(msgLoad(id, seq, veg, grams, ts));
+  bleEnqueue(msgLoad(id, seq, veg, grams, ts, vegProduct(veg)));
 }
 
 // Returns true when the phone is connected (the finish is on its way).
@@ -208,16 +203,15 @@ static void handlePhoneMessage(const char* raw) {
     JsonArrayConst list = d["products"];
     if (list.size() == 3) {
       for (int i = 0; i < 3; i++) {
-        bleProducts[i] = String((const char*)(list[i] | ""));
-        prefs.putString((String("p") + i).c_str(), bleProducts[i]);
+        strlcpy(btnNext[i], list[i] | "", sizeof(btnNext[i]));
       }
+      namesWaiting = true;
     }
     uint32_t t = d["time"] | 0UL;
     if (t >= MIN_VALID_UNIX) applyPhoneTime(t);
     const char* w = d["worker"] | "";
     if (w[0] != 0) setWorkerName(w);
-    Serial.printf("BLE config: products %s | %s | %s, worker \"%s\"\n", bleProducts[0].c_str(),
-                  bleProducts[1].c_str(), bleProducts[2].c_str(), workerName);
+    Serial.printf("BLE config: products %s | %s | %s, worker \"%s\"\n", btnNext[0], btnNext[1], btnNext[2], workerName);
     return;
   }
 
